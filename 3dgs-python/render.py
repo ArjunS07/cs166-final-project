@@ -1,5 +1,3 @@
-from typing import Optional
-
 import torch
 import triton
 import triton.language as tl
@@ -145,10 +143,8 @@ def rasterize_from_camera_view(
     view.sh_coefficients = scene.sh_coefficients
     view.alpha = scene.alpha
 
-
     view.mu_3d = torch.stack([scene.mu_x, scene.mu_y, scene.mu_z], dim=-1)  # (N, 3)
     view.mu_camera_3d = (view.mu_3d - t) @ R  # (N, 3), C2W: p_cam = R^T (p_world - t)
-
 
     # CULL 1: Cull Gaussians with means close to the viewing plane
     near_plane_mask = view.mu_camera_3d[:, 2] > NEAR_PLANE_Z_THRESHOLD
@@ -161,7 +157,6 @@ def rasterize_from_camera_view(
     )
     pi_pj = camera_coords_to_screen(view.mu_2d, fx, fy, cx, cy)
     view.pi, view.pj = pi_pj[:, 0], pi_pj[:, 1]
-
 
     # CULL 2: Cull Gaussians with projected means far outside the 2-D view frustum
     view_frustum_mask = (
@@ -199,16 +194,18 @@ def rasterize_from_camera_view(
     lambda_max = (mid + delta).clamp(min=0)
     radius_px = (3 * torch.sqrt(lambda_max)).ceil().int()  # (N,) scalar
     frustum_intersection_mask = (
-        (view.pi + radius_px >= 0) &
-        (view.pi - radius_px < w)  &
-        (view.pj + radius_px >= 0) &
-        (view.pj - radius_px < h)
+        (view.pi + radius_px >= 0)
+        & (view.pi - radius_px < w)
+        & (view.pj + radius_px >= 0)
+        & (view.pj - radius_px < h)
     )
     view.update_mask(frustum_intersection_mask)
 
     # Calculate view-dependent colors
-    camera_pos_world = t  # (3,), C2W: translation column IS the camera position in world space
-    unit_view_dirs = camera_pos_world - view.mu_3d 
+    camera_pos_world = (
+        t  # (3,), C2W: translation column IS the camera position in world space
+    )
+    unit_view_dirs = camera_pos_world - view.mu_3d
     unit_view_dirs = unit_view_dirs / unit_view_dirs.norm(dim=-1, keepdim=True)
 
     view.viewdep_colors = evaluate_sh(
@@ -261,7 +258,7 @@ def rasterize_from_camera_view(
     ty_min = ((view.pj - radius_px) / TILE_SIZE).floor().long().clamp(0, n_tiles_y - 1)
     tx_max = ((view.pi + radius_px) / TILE_SIZE).floor().long().clamp(0, n_tiles_x - 1)
     ty_max = ((view.pj + radius_px) / TILE_SIZE).floor().long().clamp(0, n_tiles_y - 1)
-    
+
     n_tiles_per_gaussian = (tx_max - tx_min + 1) * (ty_max - ty_min + 1)  # N,
     # Repeat the idx of each gaussian by the number of tiles it covers
     pairs_gaussian_idx = torch.repeat_interleave(
@@ -424,5 +421,5 @@ def render_all_camera_views(
             cov_3d=cov_3d,
             N=N,
             device=device,
-            save_to_file_path=save_to_files[i]
+            save_to_file_path=save_to_files[i],
         )
