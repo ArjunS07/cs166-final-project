@@ -51,6 +51,8 @@ def rasterizer_kernel(
     image_h,
     color_output_ptr,
     TILE_SIZE: tl.constexpr,
+    EPSILON: tl.constexpr,
+    ALPHA_CLAMP_MAX: tl.constexpr,
 ):
     """
     Input:
@@ -364,6 +366,8 @@ def rasterize_from_camera_view(
         h,
         color_output,
         TILE_SIZE=TILE_SIZE,
+        EPSILON=EPSILON,
+        ALPHA_CLAMP_MAX=ALPHA_CLAMP_MAX,
     )
     save_image(color_output, save_to_file_path)
 
