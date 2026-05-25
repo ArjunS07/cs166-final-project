@@ -203,14 +203,18 @@ def rasterize_from_camera_view(
     view.cov_2d = J @ view.cov_camera_3d @ J.transpose(-2, -1)
 
     # CULL 3: Cull Gaussians with less than estimated 99% confidence of intersecting the view frustum. Approximate this as 3 stddev from the mean in each direction
-    view.stddev_2d = torch.sqrt(torch.diagonal(view.cov_2d, dim1=-2, dim2=-1))
-    view.radius_px_2d = (3 * view.stddev_2d).ceil().int()
-    print(f"[render] radius_px_2d  min={view.radius_px_2d.min()}  max={view.radius_px_2d.max()}  mean={view.radius_px_2d.float().mean()}")
+    a_eig = view.cov_2d[:, 0, 0] + S_ADD_TO_COV2D_DIAG
+    b_eig = view.cov_2d[:, 0, 1]
+    d_eig = view.cov_2d[:, 1, 1] + S_ADD_TO_COV2D_DIAG
+    mid = (a_eig + d_eig) / 2
+    delta = torch.sqrt(((a_eig - d_eig) / 2).pow(2) + b_eig.pow(2)).clamp(min=0)
+    lambda_max = (mid + delta).clamp(min=0)
+    radius_px = (3 * torch.sqrt(lambda_max)).ceil().int()  # (N,) scalar
     frustum_intersection_mask = (
-        (view.pi + view.radius_px_2d[:, 0] >= 0) &
-        (view.pi - view.radius_px_2d[:, 0] < w)  &
-        (view.pj + view.radius_px_2d[:, 1] >= 0) &
-        (view.pj - view.radius_px_2d[:, 1] < h)
+        (view.pi + radius_px >= 0) &
+        (view.pi - radius_px < w)  &
+        (view.pj + radius_px >= 0) &
+        (view.pj - radius_px < h)
     )
     view.update_mask(frustum_intersection_mask)
     print(f"[render] after CULL3 (frustum intrs): {view.N} Gaussians")
@@ -267,12 +271,11 @@ def rasterize_from_camera_view(
     print(f"[render] tile grid {n_tiles_x}x{n_tiles_y} = {n_tiles} tiles")
 
     # (N,) arrays giving the indices of the overlapping tiles
-    tx_min = ((view.pi - view.radius_px_2d[:, 0]) / TILE_SIZE).floor().long().clamp(0, n_tiles_x - 1)
-    ty_min = ((view.pj - view.radius_px_2d[:, 1]) / TILE_SIZE).floor().long().clamp(0, n_tiles_y - 1)
-
-    tx_max = ((view.pi + view.radius_px_2d[:, 0]) / TILE_SIZE).floor().long().clamp(0, n_tiles_x - 1)
-    ty_max = ((view.pj + view.radius_px_2d[:, 1]) / TILE_SIZE).floor().long().clamp(0, n_tiles_y - 1)
-
+    tx_min = ((view.pi - radius_px) / TILE_SIZE).floor().long().clamp(0, n_tiles_x - 1)
+    ty_min = ((view.pj - radius_px) / TILE_SIZE).floor().long().clamp(0, n_tiles_y - 1)
+    tx_max = ((view.pi + radius_px) / TILE_SIZE).floor().long().clamp(0, n_tiles_x - 1)
+    ty_max = ((view.pj + radius_px) / TILE_SIZE).floor().long().clamp(0, n_tiles_y - 1)
+    
     n_tiles_per_gaussian = (tx_max - tx_min + 1) * (ty_max - ty_min + 1)  # N,
     print(f"[render] tiles/gaussian  min={n_tiles_per_gaussian.min()}  max={n_tiles_per_gaussian.max()}  mean={n_tiles_per_gaussian.float().mean()}")
 
