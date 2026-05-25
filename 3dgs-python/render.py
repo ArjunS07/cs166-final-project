@@ -132,6 +132,7 @@ def rasterize_from_camera_view(
     h,
     cov_3d,
     N,
+    save_to_file_path: str,
     device=torch.device("cpu"),
 ):
     assert P.shape == (4, 4)
@@ -361,7 +362,7 @@ def rasterize_from_camera_view(
         color_output,
         TILE_SIZE=TILE_SIZE,
     )
-    save_image(color_output)
+    save_image(color_output, save_to_file_path)
 
 
 def render_all_camera_views(
@@ -369,13 +370,12 @@ def render_all_camera_views(
     all_camera_extrinsics: torch.Tensor,  # one for each view
     camera_intrinsics_K: torch.Tensor,  # same for all views
     img_dims: tuple[int, int],
-    save_to_files: Optional[list[str]] = None,
+    save_to_files,
     device=torch.device("cpu"),
 ):
-    if save_to_files is not None:
-        assert len(all_camera_extrinsics) == len(save_to_files), (
-            "Number of poses must patch number of file names"
-        )
+    assert len(all_camera_extrinsics) == len(save_to_files), (
+        "Number of poses must patch number of file names"
+    )
 
     assert camera_intrinsics_K.shape == (3, 3)
 
@@ -388,7 +388,7 @@ def render_all_camera_views(
     cov_3d = scene.calc_covariance_3d()
     N = scene.calc_n_gaussians()
 
-    for P in all_camera_extrinsics:
+    for i, P in enumerate(all_camera_extrinsics):
         rasterize_from_camera_view(
             scene=scene,
             P=P,
@@ -405,4 +405,5 @@ def render_all_camera_views(
             cov_3d=cov_3d,
             N=N,
             device=device,
+            save_to_file_path=save_to_files[i]
         )
