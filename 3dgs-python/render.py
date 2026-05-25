@@ -247,11 +247,11 @@ def rasterize_from_camera_view(
     n_tiles = n_tiles_x * n_tiles_y
 
     # (N,) arrays giving the indices of the overlapping tiles
-    tx_min = ((view.pi - view.radius_px_2d[:, 0]) / TILE_SIZE).clamp(0, n_tiles_x - 1)
-    ty_min = ((view.pj - view.radius_px_2d[:, 1]) / TILE_SIZE).clamp(0, n_tiles_y - 1)
+    tx_min = ((view.pi - view.radius_px_2d[:, 0]) / TILE_SIZE).floor().long().clamp(0, n_tiles_x - 1)
+    ty_min = ((view.pj - view.radius_px_2d[:, 1]) / TILE_SIZE).floor().long().clamp(0, n_tiles_y - 1)
 
-    tx_max = ((view.pi + view.radius_px_2d[:, 0]) / TILE_SIZE).clamp(0, n_tiles_x - 1)
-    ty_max = ((view.pj + view.radius_px_2d[:, 1]) / TILE_SIZE).clamp(0, n_tiles_y - 1)
+    tx_max = ((view.pi + view.radius_px_2d[:, 0]) / TILE_SIZE).floor().long().clamp(0, n_tiles_x - 1)
+    ty_max = ((view.pj + view.radius_px_2d[:, 1]) / TILE_SIZE).floor().long().clamp(0, n_tiles_y - 1)
 
     n_tiles_per_gaussian = (tx_max - tx_min + 1) * (ty_max - ty_min + 1)  # N,
 
