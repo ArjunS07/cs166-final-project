@@ -155,7 +155,8 @@ def rasterize_from_camera_view(
         torch.stack([view.mu_camera_3d[:, 0], view.mu_camera_3d[:, 1]], dim=-1)
         / view.mu_camera_3d[:, 2][:, None]
     )
-    view.pi, view.pj = camera_coords_to_screen(view.mu_2d, fx, fy, cx, cy)
+    pi_pj = camera_coords_to_screen(view.mu_2d, fx, fy, cx, cy)
+    view.pi, view.pj = pi_pj[:, 0], pi_pj[:, 1]
 
     # CULL 2: Cull Gaussians with projected means far outside the 2-D view frustum
     view_frustum_mask = (
