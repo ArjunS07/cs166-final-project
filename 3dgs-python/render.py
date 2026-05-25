@@ -369,7 +369,7 @@ def rasterize_from_camera_view(
         EPSILON=EPSILON,
         ALPHA_CLAMP_MAX=ALPHA_CLAMP_MAX,
     )
-    save_image(color_output, save_to_file_path)
+    save_image(color_output.permute(2, 0, 1), save_to_file_path)
 
 
 def render_all_camera_views(
