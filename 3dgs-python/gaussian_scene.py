@@ -146,7 +146,21 @@ class MaskedSceneView:
 
     def __setattr__(self, name: str, value):
         if name in MaskedSceneView.MASKED_ATTRS:
-            super().__setattr__(f"_{name}", value)  # store as private fields
+            try:
+                mask = super().__getattribute__("mask")
+                # enforce full n tensor
+                if (
+                    isinstance(value, torch.Tensor)
+                    and value.shape[0] == int(mask.sum())
+                    and int(mask.sum()) < mask.shape[0]
+                ):
+                    full_shape = (mask.shape[0],) + tuple(value.shape[1:])
+                    full = torch.zeros(full_shape, dtype=value.dtype, device=value.device)
+                    full[mask] = value
+                    value = full
+            except AttributeError:
+                pass
+            super().__setattr__(f"_{name}", value)
         else:
             super().__setattr__(name, value)
 
