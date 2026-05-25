@@ -216,7 +216,8 @@ def rasterize_from_camera_view(
     print(f"[render] after CULL3 (frustum intrs): {view.N} Gaussians")
 
     # Calculate view-dependent colors
-    unit_view_dirs = t - view.mu_3d
+    camera_pos_world = -R.T @ t  # (3,)
+    unit_view_dirs = camera_pos_world - view.mu_3d 
     unit_view_dirs = unit_view_dirs / unit_view_dirs.norm(dim=-1, keepdim=True)
     view.viewdep_colors = evaluate_sh(
         sh_coefficients=view.sh_coefficients,
