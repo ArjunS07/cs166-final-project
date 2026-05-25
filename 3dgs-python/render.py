@@ -378,8 +378,9 @@ def rasterize_from_camera_view(
     color_output = torch.zeros(h, w, 3, device=device)
     print(f"[render] launching kernel: {n_tiles} blocks, {TILE_SIZE*TILE_SIZE} threads")
 
+    mu_screen = torch.stack([view.pi, view.pj], dim=-1)  # (N, 2) pixel-space
     rasterizer_kernel[(n_tiles, TILE_SIZE * TILE_SIZE)](
-        view.mu_2d[sorted_gaussian_idx].contiguous(),  # M< 2
+        mu_screen[sorted_gaussian_idx].contiguous(),  # M, 2
         inv_cov_selected_3[sorted_gaussian_idx].contiguous(),  # M, 3
         view.alpha[sorted_gaussian_idx].contiguous(),  # M,
         view.viewdep_colors[sorted_gaussian_idx].contiguous(),  # M, 3
