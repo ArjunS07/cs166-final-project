@@ -1,13 +1,3 @@
-*.aux
-*.bbl
-*.bcf
-*.blg
-*.fls
-*.log
-*.out
-*.run.xml
-*.syntex.gz
-*.fdb_latexmk
-*.fls
+
 *.DS_Store
 __pycache__/
