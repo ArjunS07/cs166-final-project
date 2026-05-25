@@ -5,7 +5,7 @@ import triton
 import triton.language as tl
 from gaussian_scene import GaussianScene, MaskedSceneView
 from spherical_harmonics import evaluate_sh
-from torchvision import save_image
+from torchvision.utils import save_image
 
 # Numerical stability constants
 NEAR_PLANE_Z_THRESHOLD = 0.01
