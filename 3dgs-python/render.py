@@ -237,6 +237,14 @@ def rasterize_from_camera_view(
     camera_pos_world = -R.T @ t  # (3,)
     unit_view_dirs = camera_pos_world - view.mu_3d 
     unit_view_dirs = unit_view_dirs / unit_view_dirs.norm(dim=-1, keepdim=True)
+
+    dc_only = evaluate_sh(view.sh_coefficients, unit_view_dirs, max_degree=0)
+    full = evaluate_sh(view.sh_coefficients, unit_view_dirs, max_degree=scene.max_sh_degree)
+    higher_order = full - dc_only
+
+    print(f"DC only: R={dc_only[:,0].mean():.3f} G={dc_only[:,1].mean():.3f} B={dc_only[:,2].mean():.3f}")
+    print(f"Higher order: R={higher_order[:,0].mean():.3f} G={higher_order[:,1].mean():.3f} B={higher_order[:,2].mean():.3f}")
+
     view.viewdep_colors = evaluate_sh(
         sh_coefficients=view.sh_coefficients,
         view_dirs=unit_view_dirs,
