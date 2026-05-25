@@ -367,6 +367,10 @@ def rasterize_from_camera_view(
     tile_gaussian_start[change_tile_ids] = (
         change_positions  # store the change positions for all tiles with gaussians associated with them. leave a placeholder value everywhere else.
     )
+    # an empty tile should have the same start as the next non-empty tile (so count = 0)
+    for i in range(n_tiles - 1, -1, -1):
+        if tile_gaussian_start[i] == len(order):
+            tile_gaussian_start[i] = tile_gaussian_start[i + 1]
 
     tiles_with_gaussians = (tile_gaussian_start[:-1] != len(order)).sum()
     print(f"[render] tiles with >=1 Gaussian: {tiles_with_gaussians} / {n_tiles}")
