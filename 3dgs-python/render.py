@@ -103,7 +103,7 @@ def rasterizer_kernel(
         )
 
         a = alpha * tl.exp(exponent)
-        valid = a > EPSILON
+        valid = (a > EPSILON) & (T >= 1e-4)
         a = tl.minimum(a, ALPHA_CLAMP_MAX)
 
         C_r += tl.where(valid, T * a * c_r, 0.0)
@@ -207,10 +207,10 @@ def rasterize_from_camera_view(
     view.radius_px_2d = (3 * view.stddev_2d).ceil().int()
     print(f"[render] radius_px_2d  min={view.radius_px_2d.min()}  max={view.radius_px_2d.max()}  mean={view.radius_px_2d.float().mean()}")
     frustum_intersection_mask = (
-        (view.mu_2d[:, 0] + view.radius_px_2d[:, 0] > xmin)
-        & (view.mu_2d[:, 0] - view.radius_px_2d[:, 0] < xmax)
-        & (view.mu_2d[:, 1] + view.radius_px_2d[:, 1] > ymin)
-        & (view.mu_2d[:, 1] - view.radius_px_2d[:, 1] < ymax)
+        (view.pi + view.radius_px_2d[:, 0] >= 0) &
+        (view.pi - view.radius_px_2d[:, 0] < w)  &
+        (view.pj + view.radius_px_2d[:, 1] >= 0) &
+        (view.pj - view.radius_px_2d[:, 1] < h)
     )
     view.update_mask(frustum_intersection_mask)
     print(f"[render] after CULL3 (frustum intrs): {view.N} Gaussians")

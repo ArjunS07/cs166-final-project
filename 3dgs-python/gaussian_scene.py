@@ -130,7 +130,7 @@ class MaskedSceneView:
         "pj",
         "viewdep_colors",
         "sh_coefficients",
-        "alpha"
+        "alpha",
         "stddev_2d",
         "radius_px_2d",
     ]
