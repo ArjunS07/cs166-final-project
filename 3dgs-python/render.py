@@ -147,7 +147,7 @@ def rasterize_from_camera_view(
 
 
     view.mu_3d = torch.stack([scene.mu_x, scene.mu_y, scene.mu_z], dim=-1)  # (N, 3)
-    view.mu_camera_3d = view.mu_3d @ R.T + t  # (N, 3), W2C: p_cam = R @ p_world + t
+    view.mu_camera_3d = (view.mu_3d - t) @ R  # (N, 3), C2W: p_cam = R^T (p_world - t)
 
 
     # CULL 1: Cull Gaussians with means close to the viewing plane
@@ -207,7 +207,7 @@ def rasterize_from_camera_view(
     view.update_mask(frustum_intersection_mask)
 
     # Calculate view-dependent colors
-    camera_pos_world = -R.T @ t  # (3,)
+    camera_pos_world = t  # (3,), C2W: translation column IS the camera position in world space
     unit_view_dirs = camera_pos_world - view.mu_3d 
     unit_view_dirs = unit_view_dirs / unit_view_dirs.norm(dim=-1, keepdim=True)
 
