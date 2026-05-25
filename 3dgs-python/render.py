@@ -177,9 +177,9 @@ def rasterize_from_camera_view(
     # Calculate 2-D covariance
     R_batch = R.unsqueeze(0)  # (1, 3, 3)
     view.cov_camera_3d = (
-        R_batch.transpose(-2, -1)  # 1, 3, 3
+        R_batch  # 1, 3, 3
         @ view.cov_3d  # N_filtered, 3, 3
-        @ R_batch  # 1, 3, 3
+        @ R_batch.transpose(-2, -1)  # 1, 3, 3
     )  # N, 3, 3
     J = torch.zeros(view.N, 2, 3, device=device)
     z = view.mu_camera_3d[:, 2]
