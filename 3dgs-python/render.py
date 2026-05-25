@@ -325,12 +325,10 @@ def rasterize_from_camera_view(
     Step 2: Generate sort keys
     """
     depth = view.mu_camera_3d[:, 2]  # (N,)\
-    depth_rank = torch.argsort(torch.argsort(depth))  # (N,) ranks 0..N-1
-    # For every Gaussian instance, what is its depth rank. Torch automatically expands depth_rank of length N to length M
-    depth_rank_pairs = depth_rank[pairs_gaussian_idx]  # (M,)
 
-    # Bit-shift tile_id into high bits of a 64-bit integer
-    sort_keys = (pairs_tile_id.long() << 32) | depth_rank_pairs.long()  # (M,)
+    depth_bits = depth.view(torch.int32).to(torch.int64) & 0xFFFFFFFF # get the bit representation of the depth as an integer, and mask to 32 bits
+    depth_bits_pairs = depth_bits[pairs_gaussian_idx]
+    sort_keys = (pairs_tile_id.long() << 32) | depth_bits_pairs
 
     """
     3. Sort Gaussians by keys.
