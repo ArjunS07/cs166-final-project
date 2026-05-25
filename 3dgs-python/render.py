@@ -204,8 +204,8 @@ def rasterize_from_camera_view(
     print(f"[debug] J shapes: z={z.shape} x={x.shape} y={y.shape}")
 
     i = 0
-    pi_check = fx * x[i] / z[i] + cx - 0.5
-    pj_check = fy * y[i] / z[i] + cy - 0.5
+    pi_check = fx * x[i] / z[i] + cx 
+    pj_check = fy * y[i] / z[i] + cy 
     print(f"[debug] gaussian 0: pi={view.pi[0]:.2f} check={pi_check:.2f}  pj={view.pj[0]:.2f} check={pj_check:.2f}")
     
     J = torch.zeros(view.N, 2, 3, device=device)
