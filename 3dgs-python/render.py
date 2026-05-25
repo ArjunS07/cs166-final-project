@@ -140,19 +140,27 @@ def rasterize_from_camera_view(
     assert P.shape == (4, 4)
     R, t = P[0:3, 0:3], P[0:3, 3].flatten()
 
+    print(f"[render] image {w}x{h}  frustum x=[{xmin}, {xmax}] y=[{ymin}, {ymax}]")
+
     view = MaskedSceneView(scene, device=device)
     view.cov_3d = cov_3d
     view.sh_coefficients = scene.sh_coefficients
     view.alpha = scene.alpha
+
+    print(f"[render] total Gaussians: {view.N}")
+    print(f"[render] alpha  min={scene.alpha.min()}  max={scene.alpha.max()}  mean={scene.alpha.mean()}")
 
     view.mu_3d = torch.stack([scene.mu_x, scene.mu_y, scene.mu_z], dim=-1)  # (N, 3)
     view.mu_camera_3d = (
         view.mu_3d - t
     ) @ R  # (N, 3), equivalent to R^T (mu_n - p) but easier form for batched matmul
 
+    print(f"[render] camera-space z  min={view.mu_camera_3d[:,2].min()}  max={view.mu_camera_3d[:,2].max()}")
+
     # CULL 1: Cull Gaussians with means close to the viewing plane
     near_plane_mask = view.mu_camera_3d[:, 2] > NEAR_PLANE_Z_THRESHOLD
     view.update_mask(near_plane_mask)
+    print(f"[render] after CULL1 (near plane):    {view.N} Gaussians")
 
     # Calculate 2-D means in camera space and pixel space
     view.mu_2d = (
@@ -162,6 +170,9 @@ def rasterize_from_camera_view(
     pi_pj = camera_coords_to_screen(view.mu_2d, fx, fy, cx, cy)
     view.pi, view.pj = pi_pj[:, 0], pi_pj[:, 1]
 
+    print(f"[render] screen pi  min={view.pi.min()}  max={view.pi.max()}")
+    print(f"[render] screen pj  min={view.pj.min()}  max={view.pj.max()}")
+
     # CULL 2: Cull Gaussians with projected means far outside the 2-D view frustum
     view_frustum_mask = (
         (view.mu_2d[:, 0] > xmin)
@@ -170,6 +181,7 @@ def rasterize_from_camera_view(
         & (view.mu_2d[:, 1] < ymax)
     )
     view.update_mask(view_frustum_mask)
+    print(f"[render] after CULL2 (view frustum):  {view.N} Gaussians")
 
     # Calculate 2-D covariance
     R_batch = R.unsqueeze(0)  # (1, 3, 3)
@@ -193,6 +205,7 @@ def rasterize_from_camera_view(
     # CULL 3: Cull Gaussians with less than estimated 99% confidence of intersecting the view frustum. Approximate this as 3 stddev from the mean in each direction
     view.stddev_2d = torch.sqrt(torch.diagonal(view.cov_2d, dim1=-2, dim2=-1))
     view.radius_px_2d = (3 * view.stddev_2d).ceil().int()
+    print(f"[render] radius_px_2d  min={view.radius_px_2d.min()}  max={view.radius_px_2d.max()}  mean={view.radius_px_2d.float().mean()}")
     frustum_intersection_mask = (
         (view.mu_2d[:, 0] + view.radius_px_2d[:, 0] > xmin)
         & (view.mu_2d[:, 0] - view.radius_px_2d[:, 0] < xmax)
@@ -200,6 +213,7 @@ def rasterize_from_camera_view(
         & (view.mu_2d[:, 1] - view.radius_px_2d[:, 1] < ymax)
     )
     view.update_mask(frustum_intersection_mask)
+    print(f"[render] after CULL3 (frustum intrs): {view.N} Gaussians")
 
     # Calculate view-dependent colors
     unit_view_dirs = t - view.mu_3d
@@ -209,6 +223,7 @@ def rasterize_from_camera_view(
         view_dirs=unit_view_dirs,
         max_degree=scene.max_sh_degree,
     )
+    print(f"[render] viewdep_colors  min={view.viewdep_colors.min()}  max={view.viewdep_colors.max()}  mean={view.viewdep_colors.mean()}")
 
     # Calculate the inverse 2-D covariance analytically
     a = view.cov_2d[:, 0, 0] + S_ADD_TO_COV2D_DIAG
@@ -248,6 +263,7 @@ def rasterize_from_camera_view(
     n_tiles_x = (w + TILE_SIZE - 1) // TILE_SIZE
     n_tiles_y = (h + TILE_SIZE - 1) // TILE_SIZE
     n_tiles = n_tiles_x * n_tiles_y
+    print(f"[render] tile grid {n_tiles_x}x{n_tiles_y} = {n_tiles} tiles")
 
     # (N,) arrays giving the indices of the overlapping tiles
     tx_min = ((view.pi - view.radius_px_2d[:, 0]) / TILE_SIZE).floor().long().clamp(0, n_tiles_x - 1)
@@ -257,11 +273,13 @@ def rasterize_from_camera_view(
     ty_max = ((view.pj + view.radius_px_2d[:, 1]) / TILE_SIZE).floor().long().clamp(0, n_tiles_y - 1)
 
     n_tiles_per_gaussian = (tx_max - tx_min + 1) * (ty_max - ty_min + 1)  # N,
+    print(f"[render] tiles/gaussian  min={n_tiles_per_gaussian.min()}  max={n_tiles_per_gaussian.max()}  mean={n_tiles_per_gaussian.float().mean()}")
 
     # Repeat the idx of each gaussian by the number of tiles it covers
     pairs_gaussian_idx = torch.repeat_interleave(
         torch.arange(view.N, device=device), n_tiles_per_gaussian
     )  # M,
+    print(f"[render] total Gaussian-tile pairs M={pairs_gaussian_idx.shape[0]}")
 
     """
     Now, for every Gaussian, we know:
@@ -350,10 +368,15 @@ def rasterize_from_camera_view(
         change_positions  # store the change positions for all tiles with gaussians associated with them. leave a placeholder value everywhere else.
     )
 
+    tiles_with_gaussians = (tile_gaussian_start[:-1] != len(order)).sum()
+    print(f"[render] tiles with >=1 Gaussian: {tiles_with_gaussians} / {n_tiles}")
+    print(f"[render] tile_gaussian_start  min={tile_gaussian_start.min()}  max={tile_gaussian_start.max()}")
+
     """
     5. Launch kernel
     """
     color_output = torch.zeros(h, w, 3, device=device)
+    print(f"[render] launching kernel: {n_tiles} blocks, {TILE_SIZE*TILE_SIZE} threads")
 
     rasterizer_kernel[(n_tiles, TILE_SIZE * TILE_SIZE)](
         view.mu_2d[sorted_gaussian_idx].contiguous(),  # M< 2
