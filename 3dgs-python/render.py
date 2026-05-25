@@ -139,6 +139,11 @@ def rasterize_from_camera_view(
 ):
     assert P.shape == (4, 4)
     R, t = P[0:3, 0:3], P[0:3, 3].flatten()
+    print(f"[debug] R @ R.T :\n{R @ R.T}")
+    print(f"[debug] det(R): {torch.linalg.det(R):.6f}")
+
+    cam_world = -R.T @ t
+    print(f"[debug] camera world position: {cam_world}")
 
     print(f"[render] image {w}x{h}  frustum x=[{xmin}, {xmax}] y=[{ymin}, {ymax}]")
 
@@ -191,9 +196,18 @@ def rasterize_from_camera_view(
         @ R_batch  # 1, 3, 3
     )  # N, 3, 3
     J = torch.zeros(view.N, 2, 3, device=device)
+    print(f"[debug] post-CULL2 N={view.N}")
     z = view.mu_camera_3d[:, 2]
     x = view.mu_camera_3d[:, 0]
     y = view.mu_camera_3d[:, 1]
+    print(f"[debug] z min={z.min()} max={z.max()} all positive: {(z > 0).all()}")
+    print(f"[debug] J shapes: z={z.shape} x={x.shape} y={y.shape}")
+
+    i = 0
+    pi_check = fx * x[i] / z[i] + cx - 0.5
+    pj_check = fy * y[i] / z[i] + cy - 0.5
+    print(f"[debug] gaussian 0: pi={view.pi[0]:.2f} check={pi_check:.2f}  pj={view.pj[0]:.2f} check={pj_check:.2f}")
+    
     J = torch.zeros(view.N, 2, 3, device=device)
     J[..., 0, 0] = fx / z
     J[..., 1, 1] = fy / z
