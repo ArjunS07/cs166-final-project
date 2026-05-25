@@ -140,6 +140,7 @@ def rasterize_from_camera_view(
 
     view = MaskedSceneView(scene, device=device)
     view.cov_3d = cov_3d
+    view.sh_coefficients = scene.sh_coefficients
 
     view.mu_3d = torch.stack([scene.mu_x, scene.mu_y, scene.mu_z], dim=-1)  # (N, 3)
     view.mu_camera_3d = (
