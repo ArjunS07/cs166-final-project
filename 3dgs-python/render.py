@@ -147,9 +147,7 @@ def rasterize_from_camera_view(
 
 
     view.mu_3d = torch.stack([scene.mu_x, scene.mu_y, scene.mu_z], dim=-1)  # (N, 3)
-    view.mu_camera_3d = (
-        view.mu_3d - t
-    ) @ R  # (N, 3), equivalent to R^T (mu_n - p) but easier form for batched matmul
+    view.mu_camera_3d = view.mu_3d @ R.T + t  # (N, 3), W2C: p_cam = R @ p_world + t
 
 
     # CULL 1: Cull Gaussians with means close to the viewing plane
@@ -177,16 +175,14 @@ def rasterize_from_camera_view(
     # Calculate 2-D covariance
     R_batch = R.unsqueeze(0)  # (1, 3, 3)
     view.cov_camera_3d = (
-        R_batch  # 1, 3, 3
+        R_batch.transpose(-2, -1)  # 1, 3, 3
         @ view.cov_3d  # N_filtered, 3, 3
-        @ R_batch.transpose(-2, -1)  # 1, 3, 3
+        @ R_batch  # 1, 3, 3
     )  # N, 3, 3
     J = torch.zeros(view.N, 2, 3, device=device)
     z = view.mu_camera_3d[:, 2]
     x = view.mu_camera_3d[:, 0]
     y = view.mu_camera_3d[:, 1]
-    
-    J = torch.zeros(view.N, 2, 3, device=device)
     J[..., 0, 0] = fx / z
     J[..., 1, 1] = fy / z
     J[..., 0, 2] = -fx * x / (z**2)
@@ -214,11 +210,6 @@ def rasterize_from_camera_view(
     camera_pos_world = -R.T @ t  # (3,)
     unit_view_dirs = camera_pos_world - view.mu_3d 
     unit_view_dirs = unit_view_dirs / unit_view_dirs.norm(dim=-1, keepdim=True)
-
-    dc_only = evaluate_sh(view.sh_coefficients, unit_view_dirs, max_degree=0)
-    full = evaluate_sh(view.sh_coefficients, unit_view_dirs, max_degree=scene.max_sh_degree)
-    higher_order = full - dc_only
-
 
     view.viewdep_colors = evaluate_sh(
         sh_coefficients=view.sh_coefficients,
