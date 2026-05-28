@@ -1,5 +1,3 @@
-from typing import Optional
-
 import torch
 from plyfile import PlyData
 from threed_util import q_to_3d_rotation_matrix, scaling_vector_to_mats
@@ -156,7 +154,9 @@ class MaskedSceneView:
                     and int(mask.sum()) < mask.shape[0]
                 ):
                     full_shape = (mask.shape[0],) + tuple(value.shape[1:])
-                    full = torch.zeros(full_shape, dtype=value.dtype, device=value.device)
+                    full = torch.zeros(
+                        full_shape, dtype=value.dtype, device=value.device
+                    )
                     full[mask] = value
                     value = full
             except AttributeError:
@@ -172,24 +172,6 @@ class MaskedSceneView:
             return value[mask]
         else:
             return super().__getattribute__(name)
-
-    def get_attr_with_temp_mask(
-        self,
-        name: str,
-        temp_mask: torch.Tensor,
-        sorted_by_attr: Optional[str] = None,
-        descending=False,
-    ):
-        value = self.__getattribute__(f"_{name}")
-        mask = self.mask & temp_mask
-        masked_val = value[mask]
-        if sorted_by_attr is None:
-            return masked_val
-        # Get the indices from sorting by sorted_by_attr
-        indices = torch.argsort(
-            self.__getattribute__(f"_{sorted_by_attr}")[mask], descending=descending
-        )
-        return masked_val[indices]
 
     @property
     def N(self) -> int:

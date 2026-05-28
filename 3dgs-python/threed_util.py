@@ -1,5 +1,6 @@
 import torch
 
+
 def q_to_3d_rotation_matrix(q: torch.Tensor) -> torch.Tensor:
     """
     Converts a batch of quaternion vectors [s, x, y, z] into 4x4 rotation matrices.
@@ -25,6 +26,7 @@ def q_to_3d_rotation_matrix(q: torch.Tensor) -> torch.Tensor:
     R[:, 2, 2] = 1 - 2 * qx * qx - 2 * qy * qy
 
     return R
+
 
 def scaling_vector_to_mats(scaling_s: torch.Tensor):
     return torch.diag_embed(scaling_s)

@@ -131,7 +131,6 @@ def rasterize_from_camera_view(
     w,
     h,
     cov_3d,
-    N,
     save_to_file_path: str,
     device=torch.device("cpu"),
 ):
@@ -205,7 +204,7 @@ def rasterize_from_camera_view(
     camera_pos_world = (
         t  # (3,), C2W: translation column IS the camera position in world space
     )
-    unit_view_dirs = camera_pos_world - view.mu_3d
+    unit_view_dirs = view.mu_3d - camera_pos_world
     unit_view_dirs = unit_view_dirs / unit_view_dirs.norm(dim=-1, keepdim=True)
 
     view.viewdep_colors = evaluate_sh(
@@ -253,7 +252,7 @@ def rasterize_from_camera_view(
     n_tiles_y = (h + TILE_SIZE - 1) // TILE_SIZE
     n_tiles = n_tiles_x * n_tiles_y
 
-    # (N,) arrays giving the indices of the overlapping tiles
+    # (N,) arrays giving the indices of the overlapping tiles. Make sure to clamp to prevent assignment to nonexistent titles
     tx_min = ((view.pi - radius_px) / TILE_SIZE).floor().long().clamp(0, n_tiles_x - 1)
     ty_min = ((view.pj - radius_px) / TILE_SIZE).floor().long().clamp(0, n_tiles_y - 1)
     tx_max = ((view.pi + radius_px) / TILE_SIZE).floor().long().clamp(0, n_tiles_x - 1)
@@ -356,8 +355,6 @@ def rasterize_from_camera_view(
         if tile_gaussian_start[i] == len(order):
             tile_gaussian_start[i] = tile_gaussian_start[i + 1]
 
-    tiles_with_gaussians = (tile_gaussian_start[:-1] != len(order)).sum()
-
     """
     5. Launch kernel
     """
@@ -419,7 +416,6 @@ def render_all_camera_views(
             w=w,
             h=h,
             cov_3d=cov_3d,
-            N=N,
             device=device,
             save_to_file_path=save_to_files[i],
         )
