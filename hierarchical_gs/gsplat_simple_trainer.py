@@ -29,7 +29,6 @@ import torch
 import torch.nn.functional as F
 import tqdm
 import tyro
-import viser
 import yaml
 from fused_ssim import fused_ssim
 from gsplat import export_splats
@@ -52,7 +51,10 @@ except ImportError:
 
     RasterizeMode = Literal["classic", "antialiased"]
 from gsplat.strategy import DefaultStrategy, MCMCStrategy
-from nerfview import CameraState, RenderTabState, apply_float_colormap
+try:
+    from nerfview import CameraState, RenderTabState, apply_float_colormap
+except Exception:
+    CameraState = RenderTabState = apply_float_colormap = None
 from torch import Tensor
 from torch.nn.parallel import DistributedDataParallel as DDP
 from torch.utils.tensorboard import SummaryWriter
@@ -616,6 +618,8 @@ class Runner:
 
         # Viewer
         if not self.cfg.disable_viewer:
+            import viser
+            from nerfview import CameraState, RenderTabState, apply_float_colormap  # noqa: F811
             from hierarchical_gs.gsplat_viewer import GsplatRenderTabState, GsplatViewer  # noqa: F811
             self.server = viser.ViserServer(port=cfg.port, verbose=False)
             self.viewer = GsplatViewer(
