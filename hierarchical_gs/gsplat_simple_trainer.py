@@ -31,13 +31,6 @@ import tqdm
 import tyro
 import viser
 import yaml
-from color_correct import color_correct_affine, color_correct_quadratic
-from datasets.colmap import Dataset, Parser
-from datasets.traj import (
-    generate_ellipse_path_z,
-    generate_interpolated_path,
-    generate_spiral_path,
-)
 from fused_ssim import fused_ssim
 from gsplat import export_splats
 from gsplat.compression import PngCompression
@@ -56,6 +49,13 @@ from torchmetrics.image.lpip import LearnedPerceptualImagePatchSimilarity
 from typing_extensions import Literal, assert_never
 from utils import AppearanceOptModule, CameraOptModule, knn, rgb_to_sh, set_random_seed
 
+from hierarchical_gs.color_correct import color_correct_affine, color_correct_quadratic
+from hierarchical_gs.datasets.colmap import Dataset, Parser
+from hierarchical_gs.datasets.traj import (
+    generate_ellipse_path_z,
+    generate_interpolated_path,
+    generate_spiral_path,
+)
 from hierarchical_gs.pyramid import beta, build_pyramid_fullres
 
 
