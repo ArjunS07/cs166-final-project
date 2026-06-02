@@ -1127,7 +1127,7 @@ class Runner:
                             r_norm_val = (
                                 (
                                     torch.abs(err_bands[l_idx])
-                                    * normalizer_bands[l_idx, ..., None, None]
+                                    # * normalizer_bands[l_idx, ..., None, None]
                                 )
                                 .mean()
                                 .item()
