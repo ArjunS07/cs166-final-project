@@ -990,9 +990,7 @@ class Runner:
                 # )  # N, c
 
                 # TODO: lie about dens end earlier
-                beta_bands, beta_residual = beta(
-                    t=step, L=l_max + 1, dens_end=8_000
-                )  # (L,), scalar
+                beta_bands, beta_residual = beta(t=step, L=l_max + 1)  # (L,), scalar
                 beta_bands = beta_bands.to(err_bands)  # cast dtype and device
 
                 # First normalize, then weight by beta
