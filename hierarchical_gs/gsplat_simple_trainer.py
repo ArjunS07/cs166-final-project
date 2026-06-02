@@ -1002,9 +1002,6 @@ class Runner:
                 ).mean(dim=(-3, -2, -1))  # (L, N): mean over C,H,W
                 loss_bands = beta_bands[:, None] * loss_bands
 
-                # TODO: TEST - Remove first band
-                loss_bands = loss_bands[1:, ...]
-
                 loss_bands = loss_bands.sum(
                     dim=0
                 )  # weight per band, sum over L -> (N,)
