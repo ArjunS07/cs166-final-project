@@ -55,7 +55,7 @@ def beta(t, L, delta_t=500, k=None, dens_start=500, dens_end=14000):
         k = 1.0
 
     def t_l(level):
-        return dens_start + level * stride
+        return dens_start + (L - 1 - level) * stride
 
     beta_bands = torch.tensor(
         [k * smoothstep((t - t_l(l)) / delta_t) for l in range(L)],
