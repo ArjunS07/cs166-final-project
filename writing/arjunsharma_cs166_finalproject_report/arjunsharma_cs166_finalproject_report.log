@@ -1,9 +1,9 @@
-This is pdfTeX, Version 3.141592653-2.6-1.40.26 (TeX Live 2024) (preloaded format=pdflatex 2024.9.2)  2 JUN 2026 08:09
+This is pdfTeX, Version 3.141592653-2.6-1.40.26 (TeX Live 2024) (preloaded format=pdflatex 2024.9.2)  2 JUN 2026 09:06
 entering extended mode
  restricted \write18 enabled.
  file:line:error style messages enabled.
  %&-line parsing enabled.
-**/Users/arjunsharma/development/caltech-classes-source/cs-166/final-project/writing/arjunsharma_cs166_finalproject_report/arjunsharma_cs166_finalproject_report
+**/Users/arjunsharma/development/caltech-classes-source/cs-166/final-project/writing/arjunsharma_cs166_finalproject_report/arjunsharma_cs166_finalproject_report.tex
 (/Users/arjunsharma/development/caltech-classes-source/cs-166/final-project/writing/arjunsharma_cs166_finalproject_report/arjunsharma_cs166_finalproject_report.tex
 LaTeX2e <2023-11-01> patch level 1
 L3 programming layer <2024-02-20>
@@ -581,23 +581,30 @@ Package biblatex Info: Automatic encoding selection.
 \openout3 = `arjunsharma_cs166_finalproject_report.bcf'.
 
 Package biblatex Info: Trying to load bibliographic data...
-Package biblatex Info: ... file 'arjunsharma_cs166_finalproject_report.bbl' not found.
-
-No file arjunsharma_cs166_finalproject_report.bbl.
+Package biblatex Info: ... file 'arjunsharma_cs166_finalproject_report.bbl' found.
+ (./arjunsharma_cs166_finalproject_report.bbl)
 Package biblatex Info: Reference section=0 on input line 30.
 Package biblatex Info: Reference segment=0 on input line 30.
 Package hyperref Info: Link coloring OFF on input line 30.
-(./arjunsharma_cs166_finalproject_report.out) (./arjunsharma_cs166_finalproject_report.out)
+ (./arjunsharma_cs166_finalproject_report.out) (./arjunsharma_cs166_finalproject_report.out)
 \@outlinefile=\write4
 \openout4 = `arjunsharma_cs166_finalproject_report.out'.
 
+<figs/3dgs-figure.png, id=24, 1293.83376pt x 243.91125pt>
+File: figs/3dgs-figure.png Graphic file (type png)
+<use figs/3dgs-figure.png>
+Package pdftex.def Info: figs/3dgs-figure.png  used on input line 40.
+(pdftex.def)             Requested size: 433.62166pt x 81.7452pt.
+LaTeX Font Info:    Trying to load font information for U+msa on input line 45.
+ (/usr/local/texlive/2024/texmf-dist/tex/latex/amsfonts/umsa.fd
+File: umsa.fd 2013/01/14 v3.01 AMS symbols A
+)
+LaTeX Font Info:    Trying to load font information for U+msb on input line 45.
+ (/usr/local/texlive/2024/texmf-dist/tex/latex/amsfonts/umsb.fd
+File: umsb.fd 2013/01/14 v3.01 AMS symbols B
+) [1
 
-
-LaTeX Warning: Empty bibliography on input line 44.
-
-[1
-
-{/usr/local/texlive/2024/texmf-var/fonts/map/pdftex/updmap/pdftex.map}] (./arjunsharma_cs166_finalproject_report.aux)
+{/usr/local/texlive/2024/texmf-var/fonts/map/pdftex/updmap/pdftex.map} <./figs/3dgs-figure.png>] (./arjunsharma_cs166_finalproject_report.aux)
  ***********
 LaTeX2e <2023-11-01> patch level 1
 L3 programming layer <2024-02-20>
@@ -609,18 +616,18 @@ Package logreq Info: Writing requests to 'arjunsharma_cs166_finalproject_report.
 
  ) 
 Here is how much of TeX's memory you used:
- 17394 strings out of 474116
- 299491 string characters out of 5743683
- 1930187 words of memory out of 5000000
- 39589 multiletter control sequences out of 15000+600000
- 559578 words of font info for 41 fonts, out of 8000000 for 9000
+ 17689 strings out of 474116
+ 305358 string characters out of 5743683
+ 1941187 words of memory out of 5000000
+ 39854 multiletter control sequences out of 15000+600000
+ 565650 words of font info for 65 fonts, out of 8000000 for 9000
  1141 hyphenation exceptions out of 8191
- 66i,5n,81p,827b,803s stack positions out of 10000i,1000n,20000p,200000b,200000s
-</usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmbx12.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmr10.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmr9.pfb>
-Output written on arjunsharma_cs166_finalproject_report.pdf (1 page, 40274 bytes).
+ 66i,8n,81p,1613b,1357s stack positions out of 10000i,1000n,20000p,200000b,200000s
+</usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmbx10.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmbx12.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmex10.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cmextra/cmex8.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmmi10.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmmi6.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmmi7.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmmi8.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmr10.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmr6.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmr7.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmr8.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmr9.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmsy10.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmsy6.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmsy7.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmsy8.pfb></usr/local/texlive/2024/texmf-dist/fonts/type1/public/amsfonts/cm/cmti10.pfb>
+Output written on arjunsharma_cs166_finalproject_report.pdf (1 page, 310183 bytes).
 PDF statistics:
- 51 PDF objects out of 1000 (max. 8388607)
- 41 compressed objects within 1 object stream
- 7 named destinations out of 1000 (max. 500000)
- 41 words of extra memory for PDF output out of 10000 (max. 10000000)
+ 139 PDF objects out of 1000 (max. 8388607)
+ 96 compressed objects within 1 object stream
+ 11 named destinations out of 1000 (max. 500000)
+ 46 words of extra memory for PDF output out of 10000 (max. 10000000)
 

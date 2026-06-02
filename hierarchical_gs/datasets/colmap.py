@@ -29,7 +29,7 @@ except (ImportError, AttributeError):
     def compute_exposure_from_exif(path):
         return None
 from PIL import Image
-from pycolmap import SceneManager
+import pycolmap
 from tqdm import tqdm
 from typing_extensions import assert_never
 
@@ -99,13 +99,10 @@ class Parser:
             f"COLMAP directory {colmap_dir} does not exist."
         )
 
-        manager = SceneManager(colmap_dir)
-        manager.load_cameras()
-        manager.load_images()
-        manager.load_points3D()
+        recon = pycolmap.Reconstruction(colmap_dir)
 
         # Extract extrinsic matrices in world-to-camera format.
-        imdata = manager.images
+        imdata = recon.images
         w2c_mats = []
         camera_ids = []
         Ks_dict = dict()
@@ -115,8 +112,9 @@ class Parser:
         bottom = np.array([0, 0, 0, 1]).reshape(1, 4)
         for k in imdata:
             im = imdata[k]
-            rot = im.R()
-            trans = im.tvec.reshape(3, 1)
+            pose = im.cam_from_world()
+            rot = pose.rotation.matrix()
+            trans = pose.translation.reshape(3, 1)
             w2c = np.concatenate([np.concatenate([rot, trans], 1), bottom], axis=0)
             w2c_mats.append(w2c)
 
@@ -125,32 +123,44 @@ class Parser:
             camera_ids.append(camera_id)
 
             # camera intrinsics
-            cam = manager.cameras[camera_id]
-            fx, fy, cx, cy = cam.fx, cam.fy, cam.cx, cam.cy
+            cam = recon.cameras[camera_id]
+            fx = cam.focal_length_x
+            fy = cam.focal_length_y
+            cx = cam.principal_point_x
+            cy = cam.principal_point_y
             K = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])
             K[:2, :] /= factor
             Ks_dict[camera_id] = K
 
             # Get distortion parameters.
-            type_ = cam.camera_type
-            if type_ == 0 or type_ == "SIMPLE_PINHOLE":
+            # pycolmap 4.x: cam.model_name returns the string model name.
+            # cam.params layout per model:
+            #   SIMPLE_PINHOLE: [f, cx, cy]
+            #   PINHOLE:        [fx, fy, cx, cy]
+            #   SIMPLE_RADIAL:  [f, cx, cy, k1]
+            #   RADIAL:         [f, cx, cy, k1, k2]
+            #   OPENCV:         [fx, fy, cx, cy, k1, k2, p1, p2]
+            #   OPENCV_FISHEYE: [fx, fy, cx, cy, k1, k2, k3, k4]
+            type_ = cam.model_name
+            p = cam.params
+            if type_ in ("SIMPLE_PINHOLE", "PINHOLE"):
                 params = np.empty(0, dtype=np.float32)
                 camtype = "perspective"
-            elif type_ == 1 or type_ == "PINHOLE":
-                params = np.empty(0, dtype=np.float32)
+            elif type_ == "SIMPLE_RADIAL":
+                params = np.array([p[3], 0.0, 0.0, 0.0], dtype=np.float32)
                 camtype = "perspective"
-            if type_ == 2 or type_ == "SIMPLE_RADIAL":
-                params = np.array([cam.k1, 0.0, 0.0, 0.0], dtype=np.float32)
+            elif type_ == "RADIAL":
+                params = np.array([p[3], p[4], 0.0, 0.0], dtype=np.float32)
                 camtype = "perspective"
-            elif type_ == 3 or type_ == "RADIAL":
-                params = np.array([cam.k1, cam.k2, 0.0, 0.0], dtype=np.float32)
+            elif type_ == "OPENCV":
+                params = np.array([p[4], p[5], p[6], p[7]], dtype=np.float32)
                 camtype = "perspective"
-            elif type_ == 4 or type_ == "OPENCV":
-                params = np.array([cam.k1, cam.k2, cam.p1, cam.p2], dtype=np.float32)
-                camtype = "perspective"
-            elif type_ == 5 or type_ == "OPENCV_FISHEYE":
-                params = np.array([cam.k1, cam.k2, cam.k3, cam.k4], dtype=np.float32)
+            elif type_ == "OPENCV_FISHEYE":
+                params = np.array([p[4], p[5], p[6], p[7]], dtype=np.float32)
                 camtype = "fisheye"
+            else:
+                params = np.empty(0, dtype=np.float32)
+                camtype = "perspective"
             assert camtype == "perspective" or camtype == "fisheye", (
                 f"Only perspective and fisheye cameras are supported, got {type_}"
             )
@@ -223,16 +233,20 @@ class Parser:
         image_paths = [os.path.join(image_dir, colmap_to_image[f]) for f in image_names]
 
         # 3D points and {image_name -> [point_idx]}
-        points = manager.points3D.astype(np.float32)
-        points_err = manager.point3D_errors.astype(np.float32)
-        points_rgb = manager.point3D_colors.astype(np.uint8)
+        pts3d = recon.points3D  # dict {point3d_id: Point3D}
+        point_ids = sorted(pts3d.keys())
+        point_id_to_idx = {pid: i for i, pid in enumerate(point_ids)}
+
+        points = np.array([pts3d[pid].xyz for pid in point_ids], dtype=np.float32)
+        points_err = np.array([pts3d[pid].error for pid in point_ids], dtype=np.float32)
+        points_rgb = np.array([pts3d[pid].color[:3] for pid in point_ids], dtype=np.uint8)
         point_indices = dict()
 
-        image_id_to_name = {v: k for k, v in manager.name_to_image_id.items()}
-        for point_id, data in manager.point3D_id_to_images.items():
-            for image_id, _ in data:
-                image_name = image_id_to_name[image_id]
-                point_idx = manager.point3D_id_to_point3D_idx[point_id]
+        image_id_to_name = {img_id: img.name for img_id, img in recon.images.items()}
+        for point_id in point_ids:
+            point_idx = point_id_to_idx[point_id]
+            for elem in pts3d[point_id].track.elements:
+                image_name = image_id_to_name[elem.image_id]
                 point_indices.setdefault(image_name, []).append(point_idx)
         point_indices = {
             k: np.array(v).astype(np.int32) for k, v in point_indices.items()

@@ -20,6 +20,8 @@ dependencies = [
     "ninja",
     "wheel",
 ]
+[tool.uv.extra-build-dependencies]
+gsplat = ["setuptools"]
 
 [dependency-groups]
 dev = [
