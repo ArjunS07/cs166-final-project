@@ -989,7 +989,10 @@ class Runner:
                 #     torch.mean(torch.abs(gt_residual), dim=(-2, -1)) + 1e-6
                 # )  # N, c
 
-                beta_bands, beta_residual = beta(t=step, L=l_max + 1)  # (L,), scalar
+                # TODO: lie about dens end earlier
+                beta_bands, beta_residual = beta(
+                    t=step, L=l_max + 1, dens_end=8_000
+                )  # (L,), scalar
                 beta_bands = beta_bands.to(err_bands)  # cast dtype and device
 
                 # First normalize, then weight by beta
