@@ -1,0 +1,65 @@
+import torch
+import torch.nn.functional as F
+
+# burt and adelso
+kernel_dim = 5
+h1d = torch.tensor([1, 4, 6, 4, 1]) / 16
+assert len(h1d) == kernel_dim
+h2d = torch.outer(h1d, h1d)  # 5 x 5
+
+
+def build_pyramid_fullres(
+    img: torch.Tensor, l_max: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """
+    Full-res Laplacian pyramid through dilated Gaussian convolution (does not subsample)
+    Inputs:
+        img: (N, C, H, W)
+    Outputs:
+        bands: (L, N, C, H, W)
+        residual: (N, C, H, W)
+    where L = l_max + 1
+    """
+    N, C, H, W = img.shape
+    kernel = h2d.to(dtype=img.dtype, device=img.device).expand(
+        C, 1, kernel_dim, kernel_dim
+    )
+    G_pyramid = [img]
+    for level in range(l_max + 1):
+        dilation = 2**level
+        pad = 2 * dilation
+        # (k-1)*d/2 = 4d/2 = 2d
+        x = F.pad(G_pyramid[-1], (pad, pad, pad, pad), mode="reflect")
+        x = F.conv2d(x, kernel, dilation=dilation, groups=C, padding=0)
+        G_pyramid.append(x)
+
+    bands = torch.stack(
+        [G_pyramid[l] - G_pyramid[l + 1] for l in range(l_max + 1)], dim=0
+    )
+    residual = G_pyramid[-1]
+    return bands, residual
+
+
+def smoothstep(x):
+    # https://en.wikipedia.org/wiki/Smoothstep
+    if x <= 0:
+        return 0.0
+    if x >= 1:
+        return 1.0
+    return 3 * (x * x) - 2 * (x * x * x)
+
+
+def beta(t, L, delta_t=500, k=None, dens_start=500, dens_end=14000):
+    stride = (dens_end - dens_start) / L
+    if k is None:
+        k = 1 / L
+
+    def t_l(level):
+        return dens_start + level * stride
+
+    beta_bands = torch.tensor(
+        [k * smoothstep((t - t_l(l)) / delta_t) for l in range(L)],
+        dtype=torch.float32,
+    )
+    beta_residual = k  # always on
+    return beta_bands, beta_residual
