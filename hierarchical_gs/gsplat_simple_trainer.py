@@ -68,11 +68,8 @@ from hierarchical_gs.datasets.traj import (
     generate_interpolated_path,
     generate_spiral_path,
 )
-try:
-    from hierarchical_gs.gsplat_viewer import GsplatRenderTabState, GsplatViewer
-except (ImportError, RecursionError):
-    GsplatRenderTabState = None
-    GsplatViewer = None
+GsplatRenderTabState = None  # imported lazily in Runner.__init__ when disable_viewer=False
+GsplatViewer = None
 from hierarchical_gs.pyramid import beta, build_pyramid_fullres
 
 
@@ -619,6 +616,7 @@ class Runner:
 
         # Viewer
         if not self.cfg.disable_viewer:
+            from hierarchical_gs.gsplat_viewer import GsplatRenderTabState, GsplatViewer  # noqa: F811
             self.server = viser.ViserServer(port=cfg.port, verbose=False)
             self.viewer = GsplatViewer(
                 server=self.server,
