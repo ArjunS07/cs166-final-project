@@ -51,6 +51,7 @@ except ImportError:
 
     RasterizeMode = Literal["classic", "antialiased"]
 from gsplat.strategy import DefaultStrategy, MCMCStrategy
+
 try:
     from nerfview import CameraState, RenderTabState, apply_float_colormap
 except Exception:
@@ -70,7 +71,10 @@ from hierarchical_gs.datasets.traj import (
     generate_interpolated_path,
     generate_spiral_path,
 )
-GsplatRenderTabState = None  # imported lazily in Runner.__init__ when disable_viewer=False
+
+GsplatRenderTabState = (
+    None  # imported lazily in Runner.__init__ when disable_viewer=False
+)
 GsplatViewer = None
 from hierarchical_gs.pyramid import beta, build_pyramid_fullres
 
@@ -619,8 +623,11 @@ class Runner:
         # Viewer
         if not self.cfg.disable_viewer:
             import viser
-            from nerfview import CameraState, RenderTabState, apply_float_colormap  # noqa: F811
-            from hierarchical_gs.gsplat_viewer import GsplatRenderTabState, GsplatViewer  # noqa: F811
+
+            from hierarchical_gs.gsplat_viewer import (  # noqa: F811
+                GsplatViewer,
+            )
+
             self.server = viser.ViserServer(port=cfg.port, verbose=False)
             self.viewer = GsplatViewer(
                 server=self.server,
@@ -975,28 +982,28 @@ class Runner:
                     gt_residual - ren_residual,
                 )  # (L, N, C, H, W), (N, C, H, W)
                 # Normalize by scalar in every band for fair loss weighting
-                normalizer_bands = 1.0 / (
-                    torch.mean(torch.abs(gt_bands), dim=(-2, -1)) + 1e-6
-                )  # L, N, C
-                normalizer_residual = 1.0 / (
-                    torch.mean(torch.abs(gt_residual), dim=(-2, -1)) + 1e-6
-                )  # N, c
+                # normalizer_bands = 1.0 / (
+                #     torch.mean(torch.abs(gt_bands), dim=(-2, -1)) + 1e-6
+                # )  # L, N, C
+                # normalizer_residual = 1.0 / (
+                #     torch.mean(torch.abs(gt_residual), dim=(-2, -1)) + 1e-6
+                # )  # N, c
 
                 beta_bands, beta_residual = beta(t=step, L=l_max + 1)  # (L,), scalar
                 beta_bands = beta_bands.to(err_bands)  # cast dtype and device
 
                 # First normalize, then weight by beta
                 loss_bands = (
-                    normalizer_bands[..., None, None]
-                    * torch.abs(err_bands)  # (L, N, C, H, W)
+                    # normalizer_bands[..., None, None] *
+                    torch.abs(err_bands)  # (L, N, C, H, W)
                 ).mean(dim=(-3, -2, -1))  # (L, N): mean over C,H,W
                 loss_bands = (beta_bands[:, None] * loss_bands).sum(
                     dim=0
                 )  # weight per band, sum over L -> (N,)
 
                 loss_resid = beta_residual * (
-                    normalizer_residual[..., None, None]
-                    * torch.abs(err_residual)  # (N, C, H, W)
+                    # normalizer_residual[..., None, None] *
+                    torch.abs(err_residual)  # (N, C, H, W)
                 ).mean(dim=(-3, -2, -1))  # (N,)
                 loss_freq = (
                     loss_bands + loss_resid
