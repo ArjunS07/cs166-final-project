@@ -23,7 +23,11 @@ import cv2
 import imageio.v2 as imageio
 import numpy as np
 import torch
-from exif import compute_exposure_from_exif
+try:
+    from exif import compute_exposure_from_exif
+except (ImportError, AttributeError):
+    def compute_exposure_from_exif(path):
+        return None
 from PIL import Image
 from pycolmap import SceneManager
 from tqdm import tqdm
