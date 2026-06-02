@@ -34,7 +34,11 @@ import yaml
 from fused_ssim import fused_ssim
 from gsplat import export_splats
 from gsplat.compression import PngCompression
-from gsplat.cuda._wrapper import CameraModel
+try:
+    from gsplat.cuda._wrapper import CameraModel
+except ImportError:
+    from typing import Literal
+    CameraModel = Literal["pinhole", "ortho", "fisheye", "ftheta"]
 from gsplat.distributed import cli
 from gsplat.optimizers import SelectiveAdam
 from gsplat.rendering import RasterizeMode, rasterization
