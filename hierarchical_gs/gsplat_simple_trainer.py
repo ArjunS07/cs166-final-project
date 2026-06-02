@@ -34,16 +34,24 @@ import yaml
 from fused_ssim import fused_ssim
 from gsplat import export_splats
 from gsplat.compression import PngCompression
+
 try:
     from gsplat.cuda._wrapper import CameraModel
 except ImportError:
     from typing import Literal
+
     CameraModel = Literal["pinhole", "ortho", "fisheye", "ftheta"]
 from gsplat.distributed import cli
 from gsplat.optimizers import SelectiveAdam
-from gsplat.rendering import RasterizeMode, rasterization
+from gsplat.rendering import rasterization
+
+try:
+    from gsplat.rendering import RasterizeMode
+except ImportError:
+    from typing import Literal
+
+    RasterizeMode = Literal["classic", "antialiased"]
 from gsplat.strategy import DefaultStrategy, MCMCStrategy
-from gsplat_viewer import GsplatRenderTabState, GsplatViewer
 from nerfview import CameraState, RenderTabState, apply_float_colormap
 from torch import Tensor
 from torch.nn.parallel import DistributedDataParallel as DDP
@@ -60,6 +68,11 @@ from hierarchical_gs.datasets.traj import (
     generate_interpolated_path,
     generate_spiral_path,
 )
+try:
+    from hierarchical_gs.gsplat_viewer import GsplatRenderTabState, GsplatViewer
+except (ImportError, RecursionError):
+    GsplatRenderTabState = None
+    GsplatViewer = None
 from hierarchical_gs.pyramid import beta, build_pyramid_fullres
 
 

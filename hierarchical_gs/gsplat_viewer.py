@@ -28,7 +28,8 @@ import viser
 from gsplat._helper import load_test_data
 from gsplat.distributed import cli
 from gsplat.rendering import rasterization
-from gsplat_viewer import GsplatRenderTabState, GsplatViewer
+GsplatRenderTabState = None  # viewer not used in headless/Colab mode
+GsplatViewer = None
 from nerfview import CameraState, RenderTabState, apply_float_colormap
 
 
