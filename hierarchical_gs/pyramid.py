@@ -52,7 +52,7 @@ def smoothstep(x):
 def beta(t, L, delta_t=500, k=None, dens_start=500, dens_end=14000):
     stride = (dens_end - dens_start) / L
     if k is None:
-        k = 1 / L
+        k = 1.0
 
     def t_l(level):
         return dens_start + level * stride
