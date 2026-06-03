@@ -96,6 +96,7 @@ class Parser:
         self.normalize = normalize
         self.test_every = test_every
         self.load_exposure = load_exposure
+        self.sparse_train_views = sparse_train_views
 
         colmap_dir = os.path.join(data_dir, "sparse/0/")
         if not os.path.exists(colmap_dir):
