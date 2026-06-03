@@ -949,7 +949,7 @@ class Runner:
             else:
                 l1loss = F.l1_loss(colors, pixels)
 
-            if self.cfg.use_hierarchical:
+            if self.cfg.use_hierarchical and step < self.cfg.strategy.refine_stop_iter:
                 """
                 The pyramid is a linear operator, so we _could_ calculate the error first
                 and take its pyramid directly.
