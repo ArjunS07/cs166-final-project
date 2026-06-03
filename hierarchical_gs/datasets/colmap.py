@@ -89,6 +89,7 @@ class Parser:
         normalize: bool = False,
         test_every: int = 8,
         load_exposure: bool = False,
+        sparse_train_views=None,
     ):
         self.data_dir = data_dir
         self.factor = factor
@@ -444,7 +445,7 @@ class Dataset:
             train_idx = indices[indices % self.parser.test_every != 0]
             n = getattr(self.parser, "sparse_train_views", None)
             if n is not None and n < len(train_idx):
-                # even subsample across the trajectory, not contiguous/random
+                # even subsample across the trajectory
                 sel = np.linspace(0, len(train_idx) - 1, n).round().astype(int)
                 train_idx = train_idx[sel]
             self.indices = train_idx

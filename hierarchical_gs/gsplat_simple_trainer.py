@@ -450,6 +450,7 @@ class Runner:
                 factor=cfg.data_factor,
                 normalize=cfg.normalize_world_space,
                 test_every=cfg.test_every,
+                sparse_train_views=cfg.sparse_train_views,
                 load_exposure=cfg.load_exposure,
             )
             self.trainset = Dataset(
