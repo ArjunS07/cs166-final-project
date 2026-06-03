@@ -1097,7 +1097,10 @@ class Runner:
                 self.writer.add_scalar(
                     "train/iter_time_s", time.time() - iter_tic, step
                 )
-                if not cfg.use_hierarchical and step < strategy.refine_stop_iter:
+                if (
+                    not cfg.use_hierarchical
+                    and step < self.cfg.strategy.refine_stop_iter
+                ):
                     self.writer.add_scalar("train/ssimloss", ssimloss.item(), step)
 
                 # Train PSNR, train-val psnr gap
