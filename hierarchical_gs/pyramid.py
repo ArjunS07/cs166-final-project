@@ -49,7 +49,7 @@ def smoothstep(x):
     return 3 * (x * x) - 2 * (x * x * x)
 
 
-def beta(t, L, delta_t=500, k=None, dens_start=500, dens_end=14000):
+def beta(t, L, delta_t=100, k=None, dens_start=500, dens_end=14000):
     if k is None:
         k = 1.0
 
