@@ -23,13 +23,17 @@ import cv2
 import imageio.v2 as imageio
 import numpy as np
 import torch
+
 try:
     from exif import compute_exposure_from_exif
 except (ImportError, AttributeError):
+
     def compute_exposure_from_exif(path):
         return None
-from PIL import Image
+
+
 import pycolmap
+from PIL import Image
 from tqdm import tqdm
 from typing_extensions import assert_never
 
@@ -239,7 +243,9 @@ class Parser:
 
         points = np.array([pts3d[pid].xyz for pid in point_ids], dtype=np.float32)
         points_err = np.array([pts3d[pid].error for pid in point_ids], dtype=np.float32)
-        points_rgb = np.array([pts3d[pid].color[:3] for pid in point_ids], dtype=np.uint8)
+        points_rgb = np.array(
+            [pts3d[pid].color[:3] for pid in point_ids], dtype=np.uint8
+        )
         point_indices = dict()
 
         image_id_to_name = {img_id: img.name for img_id, img in recon.images.items()}
@@ -435,8 +441,14 @@ class Dataset:
         self.load_depths = load_depths
         indices = np.arange(len(self.parser.image_names))
         if split == "train":
-            self.indices = indices[indices % self.parser.test_every != 0]
-        else:
+            train_idx = indices[indices % self.parser.test_every != 0]
+            n = getattr(self.parser, "sparse_train_views", None)
+            if n is not None and n < len(train_idx):
+                # even subsample across the trajectory, not contiguous/random
+                sel = np.linspace(0, len(train_idx) - 1, n).round().astype(int)
+                train_idx = train_idx[sel]
+            self.indices = train_idx
+        else:  # val — unchanged
             self.indices = indices[indices % self.parser.test_every == 0]
 
     def __len__(self):
