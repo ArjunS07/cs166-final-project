@@ -50,16 +50,23 @@ def smoothstep(x):
 
 
 def beta(t, L, delta_t=500, k=None, dens_start=500, dens_end=14000):
-    stride = (dens_end - dens_start) / L
     if k is None:
         k = 1.0
 
-    def t_l(level):
-        return dens_start + (L - 1 - level) * stride
+    def t_l_gp(L, dens_start=dens_start, total=8000, r=2.0):
+        weights = [r**i for i in range(L)]  # 0, 2, 4, ...
+        s = sum(weights)
+        strides = [total * w / s for w in weights]  # divide interval into gp-spaced
+        asc = [dens_start + sum(strides[:i]) for i in range(L)]
+        return asc[::-1]  # reversed
 
+    # def t_l(level):
+    # return dens_start + (L - 1 - level) * stride
+
+    t_unlock = t_l_gp(L)
     beta_bands = torch.tensor(
-        [k * smoothstep((t - t_l(l)) / delta_t) for l in range(L)],
+        [k * smoothstep((t - t_unlock[l]) / delta_t) for l in range(L)],
         dtype=torch.float32,
     )
-    beta_residual = k  # always on
+    beta_residual = k
     return beta_bands, beta_residual
