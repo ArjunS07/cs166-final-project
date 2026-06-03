@@ -49,11 +49,25 @@ def smoothstep(x):
     return 3 * (x * x) - 2 * (x * x * x)
 
 
+K_HARDCODED_EXPERIMENT = [
+    0,  # 0
+    0,  # 1
+    1,  # 2
+    1,  # 3
+    1,  # 4
+    1,  # 5
+    0,  # 6
+    0,  # 7
+    0,  # 8
+]
+K_HARDCODED_EXPERIMENT_RESIDUAL = 1
+
+
 def beta(t, L, delta_t=100, k=None, dens_start=500, dens_end=14000):
     if k is None:
         k = 1.0
 
-    def t_l_gp(L, dens_start=dens_start, total=8000, r=2.0):
+    def t_l_gp(L, dens_start=dens_start, total=12_000, r=1.25):
         weights = [r**i for i in range(L)]  # 0, 2, 4, ...
         s = sum(weights)
         strides = [total * w / s for w in weights]  # divide interval into gp-spaced
@@ -64,9 +78,13 @@ def beta(t, L, delta_t=100, k=None, dens_start=500, dens_end=14000):
     # return dens_start + (L - 1 - level) * stride
 
     t_unlock = t_l_gp(L)
+    print(f"{t_unlock=}")
     beta_bands = torch.tensor(
-        [k * smoothstep((t - t_unlock[l]) / delta_t) for l in range(L)],
+        [
+            K_HARDCODED_EXPERIMENT[l] * smoothstep((t - t_unlock[l]) / delta_t)
+            for l in range(L)
+        ],
         dtype=torch.float32,
     )
-    beta_residual = k
+    beta_residual = K_HARDCODED_EXPERIMENT_RESIDUAL
     return beta_bands, beta_residual
