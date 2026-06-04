@@ -75,6 +75,7 @@ from hierarchical_gs.pyramid import (
     band_activity_coefficient,
     build_pyramid_fullres,
     calc_l_max,
+    smoothstep,
 )
 
 GsplatRenderTabState = (
@@ -265,8 +266,11 @@ class Config:
     with_eval3d: bool = False
 
     # MARK: Hierarchical frequency flags
-    phi: float = 1.0  # weight frequency loss completely
     use_hierarchical: bool = True
+    blend_losses_start = (
+        14_000  # smoothly interpolate between frequency loss and L1/SSIM loss
+    )
+    blend_losses_end = 17_000
 
     def adjust_steps(self, factor: float):
         self.eval_steps = [int(i * factor) for i in self.eval_steps]
@@ -986,13 +990,29 @@ class Runner:
             )
 
             # loss
+
+            # MARK: Regular loss
             if masks is not None:
                 # Exclude masked pixels (e.g. ego vehicle) from L1.
                 l1loss = F.l1_loss(colors[masks], pixels[masks])
             else:
                 l1loss = F.l1_loss(colors, pixels)
+            if masks is not None:
+                # For SSIM (patch-based), zero out both sides at masked locations
+                # so masked patches don't pull colors toward an arbitrary value.
+                colors_ssim = colors * masks[..., None]
+                pixels_ssim = pixels * masks[..., None]
+            else:
+                colors_ssim = colors
+                pixels_ssim = pixels
+            ssimloss = 1.0 - fused_ssim(
+                colors_ssim.permute(0, 3, 1, 2),
+                pixels_ssim.permute(0, 3, 1, 2),
+                padding="valid",
+            )
+            base_loss = torch.lerp(l1loss, ssimloss, cfg.ssim_lambda)
 
-            # MARK: Pyramid loss
+            # MARK: Frequency pyramid loss
             # Always calculate and log pyramid loss for testing
             # pixels, colors are (1, H, W, 3) -> (1, 3, H, W) for conv2d
             gt: torch.Tensor = pixels.permute(0, 3, 1, 2).contiguous()
@@ -1028,24 +1048,20 @@ class Runner:
             ).mean()  # batch mean, should just collapse dimension
 
             # Now, only use the pyramid loss necessary
-            if self.cfg.use_hierarchical and step < self.cfg.strategy.refine_stop_iter:
-                loss = cfg.phi * loss_freq + (1 - cfg.phi) * l1loss
+            if step < self.cfg.blend_losses_start:
+                alpha = 0.0
+            elif step >= self.cfg.blend_losses_end:
+                alpha = 1.0
             else:
-                # Keep SSIM unaffected
-                if masks is not None:
-                    # For SSIM (patch-based), zero out both sides at masked locations
-                    # so masked patches don't pull colors toward an arbitrary value.
-                    colors_ssim = colors * masks[..., None]
-                    pixels_ssim = pixels * masks[..., None]
-                else:
-                    colors_ssim = colors
-                    pixels_ssim = pixels
-                ssimloss = 1.0 - fused_ssim(
-                    colors_ssim.permute(0, 3, 1, 2),
-                    pixels_ssim.permute(0, 3, 1, 2),
-                    padding="valid",
+                alpha = smoothstep(
+                    (step - self.cfg.blend_losses_start)
+                    / (self.cfg.blend_losses_end - self.cfg.blend_losses_start)
                 )
-                loss = torch.lerp(l1loss, ssimloss, cfg.ssim_lambda)
+
+            if self.cfg.use_hierarchical:
+                loss = (1 - alpha) * loss_freq + (alpha) * base_loss
+            else:
+                loss = base_loss
 
             if cfg.depth_loss:
                 # query depths from depth map
@@ -1112,11 +1128,8 @@ class Runner:
                 self.writer.add_scalar(
                     "train/iter_time_s", time.time() - iter_tic, step
                 )
-                if (
-                    not cfg.use_hierarchical
-                    and step < self.cfg.strategy.refine_stop_iter
-                ):
-                    self.writer.add_scalar("train/ssimloss", ssimloss.item(), step)
+                self.writer.add_scalar("train/ssimloss", ssimloss.item(), step)
+                self.writer.add_scalar("train/alpha", alpha, step)
 
                 # Train PSNR, train-val psnr gap
                 with torch.no_grad():
