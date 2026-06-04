@@ -60,7 +60,7 @@ def smoothstep(x):
 
 
 def band_activity_coefficient(
-    t, L, delta_t=100, k=None, start_activating=500, finish_activating=12_000
+    t, L, delta_t=100, k=None, start_activating=500, finish_activating=8_000
 ):
     def t_l_gp(
         L,
