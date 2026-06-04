@@ -115,11 +115,18 @@ class FreqAwareStrategy(DefaultStrategy):
     ) -> None:
         super().step_post_backward(params, optimizers, state, step, info, packed=packed)
 
-        # Zero grad2d_band_0 on the same cadence as parent zeros grad2d/count
+        if not self.track_band_0:
+            return
+
+        # Free the accumulator once densification stops — no longer needed
+        if step >= self.refine_stop_iter:
+            if isinstance(state.get("grad2d_band_0"), torch.Tensor):
+                state["grad2d_band_0"] = None
+            return
+
+        # Zero on the same cadence as parent zeros grad2d/count
         if (
-            self.track_band_0
-            and state.get("grad2d_band_0") is not None
-            and step < self.refine_stop_iter
+            state.get("grad2d_band_0") is not None
             and step > self.refine_start_iter
             and step % self.refine_every == 0
             and step % self.reset_every >= self.pause_refine_after_reset

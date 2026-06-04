@@ -14,6 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 import json
 import math
 import os
@@ -270,6 +271,7 @@ class Config:
     use_hierarchical: bool = True
     blend_losses_start: int = 14_000
     blend_losses_end: int = 17_000
+    L: int = 5  # levels of pyramid
 
     def adjust_steps(self, factor: float):
         self.eval_steps = [int(i * factor) for i in self.eval_steps]
@@ -869,7 +871,11 @@ class Runner:
         temp_iter = iter(trainloader)  # preserves trainloader for training
         all_mean_bands = []
         all_mean_residuals = []
-        l_max = calc_l_max(img=next(iter(trainloader))["image"])
+        l_max = (
+            self.cfg.L
+            if self.cfg.L is not None
+            else calc_l_max(img=next(iter(trainloader))["image"])
+        )
         print(f"{l_max=}, {NORMALIZER_VIEWCOUNT=}")
         for i in range(NORMALIZER_VIEWCOUNT):
             try:
@@ -1012,40 +1018,6 @@ class Runner:
             base_loss = torch.lerp(l1loss, ssimloss, cfg.ssim_lambda)
 
             # MARK: Frequency pyramid loss
-            # Always calculate and log pyramid loss for testing
-            # pixels, colors are (1, H, W, 3) -> (1, 3, H, W) for conv2d
-            gt: torch.Tensor = pixels.permute(0, 3, 1, 2).contiguous()
-            ren = colors.permute(0, 3, 1, 2).contiguous()
-            err_bands, err_residual = build_pyramid_fullres(gt - ren, l_max)
-
-            band_activity_coeffs, residual_activity_coeff = band_activity_coefficient(
-                t=step, L=l_max + 1
-            )  # (L,), scalar
-            band_activity_coeffs = band_activity_coeffs.to(err_bands)
-            band_normalizers_d = band_normalizers.to(err_bands)
-            residual_normalizer_d = residual_normalizer.to(err_bands)
-            beta_bands = band_normalizers_d * band_activity_coeffs
-            beta_residual = residual_normalizer_d * residual_activity_coeff
-
-            # First normalize, then weight by beta
-            loss_bands = (
-                # normalizer_bands[..., None, None] *
-                torch.abs(err_bands)  # (L, N, C, H, W)
-            ).mean(dim=(-3, -2, -1))  # (L, N): mean over C,H,W
-            loss_bands = beta_bands[:, None] * loss_bands
-
-            loss_bands_total = loss_bands.sum(
-                dim=0
-            )  # weight per band, sum over L -> (N,)
-
-            loss_residual = beta_residual * (
-                # normalizer_residual[..., None, None] *
-                torch.abs(err_residual)  # (N, C, H, W)
-            ).mean(dim=(-3, -2, -1))  # (N,)
-            loss_freq = (
-                loss_bands_total + loss_residual
-            ).mean()  # batch mean, should just collapse dimension
-
             if step < self.cfg.blend_losses_start:
                 alpha = 0.0
             elif step >= self.cfg.blend_losses_end:
@@ -1056,8 +1028,39 @@ class Runner:
                     / (self.cfg.blend_losses_end - self.cfg.blend_losses_start)
                 )
 
-            if self.cfg.use_hierarchical:
-                loss = (1 - alpha) * loss_freq + (alpha) * base_loss
+            # After blend_losses_end the pyramid doesn't affect the loss; run
+            # without grad so no computation graph is built.
+            _pyramid_no_grad = alpha >= 1.0
+            with torch.no_grad() if _pyramid_no_grad else contextlib.nullcontext():
+                # pixels, colors are (1, H, W, 3) -> (1, 3, H, W) for conv2d
+                gt: torch.Tensor = pixels.permute(0, 3, 1, 2).contiguous()
+                ren = colors.permute(0, 3, 1, 2).contiguous()
+                err_bands, err_residual = build_pyramid_fullres(gt - ren, l_max)
+
+                band_activity_coeffs, residual_activity_coeff = (
+                    band_activity_coefficient(t=step, L=l_max + 1)
+                )  # (L,), scalar
+                band_activity_coeffs = band_activity_coeffs.to(err_bands)
+                band_normalizers_d = band_normalizers.to(err_bands)
+                residual_normalizer_d = residual_normalizer.to(err_bands)
+                beta_bands = band_normalizers_d * band_activity_coeffs
+                beta_residual = residual_normalizer_d * residual_activity_coeff
+
+                # First normalize, then weight by beta
+                loss_bands = (
+                    torch.abs(err_bands)  # (L, N, C, H, W)
+                ).mean(dim=(-3, -2, -1))  # (L, N): mean over C,H,W
+                loss_bands = beta_bands[:, None] * loss_bands
+
+                loss_bands_total = loss_bands.sum(dim=0)  # (N,)
+
+                loss_residual = beta_residual * (
+                    torch.abs(err_residual)  # (N, C, H, W)
+                ).mean(dim=(-3, -2, -1))  # (N,)
+                loss_freq = (loss_bands_total + loss_residual).mean()
+
+            if self.cfg.use_hierarchical and alpha < 1.0:
+                loss = (1 - alpha) * loss_freq + alpha * base_loss
             else:
                 loss = base_loss
 
