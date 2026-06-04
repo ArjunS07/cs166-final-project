@@ -862,12 +862,13 @@ class Runner:
         trainloader_iter = iter(trainloader)
 
         # Hierarchical loss: Calculate normalizer estimates upfront
-        NORMALIZER_VIEWS = len(trainloader)  # costs very little and worth it
+        NORMALIZER_VIEWCOUNT = len(trainloader)  # costs very little and worth it
         temp_iter = iter(trainloader)  # preserves trainloader for training
         all_mean_bands = []
         all_mean_residuals = []
         L = calc_l_max(img=next(iter(trainloader))["image"])
-        for i in range(NORMALIZER_VIEWS):
+        print(f"{L=}, {NORMALIZER_VIEWCOUNT=}")
+        for i in range(NORMALIZER_VIEWCOUNT):
             try:
                 batch = next(temp_iter)
                 img = batch["image"]
