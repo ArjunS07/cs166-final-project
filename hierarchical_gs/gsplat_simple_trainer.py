@@ -1184,23 +1184,35 @@ class Runner:
                         "freq/scaled_err_residual", scaled_err_residual, step
                     )
 
-                if isinstance(self.cfg.strategy, FreqAwareStrategy) and self.cfg.strategy.track_band_0:
+                if (
+                    isinstance(self.cfg.strategy, FreqAwareStrategy)
+                    and self.cfg.strategy.track_band_0
+                ):
                     b0_state = self.strategy_state.get("grad2d_band_0")
                     count_state = self.strategy_state.get("count")
                     if b0_state is not None and count_state is not None:
                         with torch.no_grad():
                             b0_avg = b0_state / count_state.clamp_min(1)
-                            self.writer.add_scalar("freq/grad_band_0_mean", b0_avg.mean().item(), step)
-                            self.writer.add_scalar("freq/grad_band_0_max", b0_avg.max().item(), step)
+                            self.writer.add_scalar(
+                                "freq/grad_band_0_mean", b0_avg.mean().item(), step
+                            )
+                            self.writer.add_scalar(
+                                "freq/grad_band_0_max", b0_avg.max().item(), step
+                            )
                             self.writer.add_scalar(
                                 "freq/grad_band_0_frac_above_thresh",
-                                (b0_avg > self.cfg.strategy.grow_grad2d_band_0).float().mean().item(),
+                                (b0_avg > self.cfg.strategy.grow_grad2d_band_0)
+                                .float()
+                                .mean()
+                                .item(),
                                 step,
                             )
                             agg_state = self.strategy_state.get("grad2d")
                             if agg_state is not None:
                                 agg_avg = agg_state / count_state.clamp_min(1)
-                                self.writer.add_scalar("freq/grad_agg_mean", agg_avg.mean().item(), step)
+                                self.writer.add_scalar(
+                                    "freq/grad_agg_mean", agg_avg.mean().item(), step
+                                )
 
                 # if cfg.depth_loss:
                 # self.writer.add_scalar("train/depthloss", depthloss.item(), step)
