@@ -992,15 +992,13 @@ class Runner:
 
             # MARK: Pyramid loss
             # Always calculate and log pyramid loss for testing
-            l_max = int(np.floor(np.log2(min(height, width) - 1)) - 2)
-
             # pixels, colors are (1, H, W, 3) -> (1, 3, H, W) for conv2d
             gt: torch.Tensor = pixels.permute(0, 3, 1, 2).contiguous()
             ren = colors.permute(0, 3, 1, 2).contiguous()
-            err_bands, err_residual = build_pyramid_fullres(gt - ren, l_max)
+            err_bands, err_residual = build_pyramid_fullres(gt - ren, L)
 
             band_activity_coeffs, residual_activity_coeff = band_activity_coefficient(
-                t=step, L=l_max + 1
+                t=step, L=L + 1
             )  # (L,), scalar
             band_activity_coeffs = band_activity_coeffs.to(
                 err_bands
@@ -1128,7 +1126,7 @@ class Runner:
 
                 # Frequency-loss-specific diagnostics
                 with torch.no_grad():
-                    for l_idx in range(l_max + 1):
+                    for l_idx in range(L + 1):
                         # just write the weight for reference
                         self.writer.add_scalar(
                             f"freq/beta_band_{l_idx}",
