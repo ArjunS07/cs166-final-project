@@ -961,29 +961,28 @@ class Runner:
             ren = colors.permute(0, 3, 1, 2).contiguous()
             err_bands, err_residual = build_pyramid_fullres(gt - ren, l_max)
 
+            beta_bands, beta_residual = beta(t=step, L=l_max + 1)  # (L,), scalar
+            beta_bands = beta_bands.to(err_bands)  # cast dtype and device
+
+            # First normalize, then weight by beta
+            loss_bands = (
+                # normalizer_bands[..., None, None] *
+                torch.abs(err_bands)  # (L, N, C, H, W)
+            ).mean(dim=(-3, -2, -1))  # (L, N): mean over C,H,W
+            loss_bands = beta_bands[:, None] * loss_bands
+
+            loss_bands = loss_bands.sum(dim=0)  # weight per band, sum over L -> (N,)
+
+            loss_resid = beta_residual * (
+                # normalizer_residual[..., None, None] *
+                torch.abs(err_residual)  # (N, C, H, W)
+            ).mean(dim=(-3, -2, -1))  # (N,)
+            loss_freq = (
+                loss_bands + loss_resid
+            ).mean()  # batch mean, should just collapse dimension
+
+            # Now, only use the pyramid loss necessary
             if self.cfg.use_hierarchical and step < self.cfg.strategy.refine_stop_iter:
-                beta_bands, beta_residual = beta(t=step, L=l_max + 1)  # (L,), scalar
-                beta_bands = beta_bands.to(err_bands)  # cast dtype and device
-
-                # First normalize, then weight by beta
-                loss_bands = (
-                    # normalizer_bands[..., None, None] *
-                    torch.abs(err_bands)  # (L, N, C, H, W)
-                ).mean(dim=(-3, -2, -1))  # (L, N): mean over C,H,W
-                loss_bands = beta_bands[:, None] * loss_bands
-
-                loss_bands = loss_bands.sum(
-                    dim=0
-                )  # weight per band, sum over L -> (N,)
-
-                loss_resid = beta_residual * (
-                    # normalizer_residual[..., None, None] *
-                    torch.abs(err_residual)  # (N, C, H, W)
-                ).mean(dim=(-3, -2, -1))  # (N,)
-                loss_freq = (
-                    loss_bands + loss_resid
-                ).mean()  # batch mean, should just collapse dimension
-
                 loss = cfg.phi * loss_freq + (1 - cfg.phi) * l1loss
             else:
                 # Keep SSIM unaffected
@@ -1084,35 +1083,32 @@ class Runner:
                     )
 
                 # Frequency-loss-specific diagnostics
-                if cfg.use_hierarchical:
-                    with torch.no_grad():
-                        for l_idx in range(l_max + 1):
-                            # just write the weight for reference
-                            self.writer.add_scalar(
-                                f"freq/beta_band_{l_idx}",
-                                beta_bands[l_idx].item(),
-                                step,
-                            )
-                            raw_err = torch.abs(err_bands[l_idx]).mean().item()
-                            self.writer.add_scalar(
-                                f"freq/raw_err_{l_idx}", raw_err, step
-                            )
-                            scaled_err = torch.abs(loss_bands[l_idx]).mean().item()
-                            self.writer.add_scalar(
-                                f"freq/scaled_err_{l_idx}", scaled_err, step
-                            )
+                with torch.no_grad():
+                    for l_idx in range(l_max + 1):
+                        # just write the weight for reference
+                        self.writer.add_scalar(
+                            f"freq/beta_band_{l_idx}",
+                            beta_bands[l_idx].item(),
+                            step,
+                        )
+                        raw_err = torch.abs(err_bands[l_idx]).mean().item()
+                        self.writer.add_scalar(f"freq/raw_err_{l_idx}", raw_err, step)
+                        scaled_err = torch.abs(loss_bands[l_idx]).mean().item()
+                        self.writer.add_scalar(
+                            f"freq/scaled_err_{l_idx}", scaled_err, step
+                        )
 
-                        self.writer.add_scalar(
-                            "freq/beta_residual", float(beta_residual), step
-                        )
-                        raw_err_residual = torch.abs(err_residual).mean().item()
-                        self.writer.add_scalar(
-                            "freq/raw_err_residual", raw_err_residual, step
-                        )
-                        scaled_err_residual = torch.abs(loss_residual).mean().item()
-                        self.writer.add_scalar(
-                            "freq/scaled_err_residual", scaled_err_residual, step
-                        )
+                    self.writer.add_scalar(
+                        "freq/beta_residual", float(beta_residual), step
+                    )
+                    raw_err_residual = torch.abs(err_residual).mean().item()
+                    self.writer.add_scalar(
+                        "freq/raw_err_residual", raw_err_residual, step
+                    )
+                    scaled_err_residual = torch.abs(loss_residual).mean().item()
+                    self.writer.add_scalar(
+                        "freq/scaled_err_residual", scaled_err_residual, step
+                    )
 
                 # if cfg.depth_loss:
                 # self.writer.add_scalar("train/depthloss", depthloss.item(), step)
