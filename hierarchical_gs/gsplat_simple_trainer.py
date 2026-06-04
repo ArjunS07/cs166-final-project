@@ -1325,6 +1325,7 @@ class Runner:
                 scheduler.step()
 
             # Run post-backward steps after backward and optimizer
+            n_gs_before_refine = len(self.splats["means"])
             if isinstance(self.cfg.strategy, DefaultStrategy):
                 self.cfg.strategy.step_post_backward(
                     params=self.splats,
