@@ -267,10 +267,8 @@ class Config:
 
     # MARK: Hierarchical frequency flags
     use_hierarchical: bool = True
-    blend_losses_start = (
-        14_000  # smoothly interpolate between frequency loss and L1/SSIM loss
-    )
-    blend_losses_end = 17_000
+    blend_losses_start: int = 14_000
+    blend_losses_end: int = 17_000
 
     def adjust_steps(self, factor: float):
         self.eval_steps = [int(i * factor) for i in self.eval_steps]
@@ -1047,7 +1045,6 @@ class Runner:
                 loss_bands_total + loss_residual
             ).mean()  # batch mean, should just collapse dimension
 
-            # Now, only use the pyramid loss necessary
             if step < self.cfg.blend_losses_start:
                 alpha = 0.0
             elif step >= self.cfg.blend_losses_end:
