@@ -1,3 +1,4 @@
+import numpy as np
 import torch
 import torch.nn.functional as F
 
@@ -6,6 +7,14 @@ kernel_dim = 5
 h1d = torch.tensor([1, 4, 6, 4, 1]) / 16
 assert len(h1d) == kernel_dim
 h2d = torch.outer(h1d, h1d)  # 5 x 5
+
+
+def calc_l_max(img=None, H=None, W=None):
+    if img is not None:
+        H, W = img.shape[:-2:]
+    else:
+        assert H is not None and W is not None
+    return int(np.floor(np.log2(min(H, W) - 1)) - 2)
 
 
 def build_pyramid_fullres(
@@ -49,25 +58,27 @@ def smoothstep(x):
     return 3 * (x * x) - 2 * (x * x * x)
 
 
-def beta(t, L, delta_t=100, k=None, dens_start=500, dens_end=14000):
-    if k is None:
-        k = 1.0
-
-    def t_l_gp(L, dens_start=dens_start, total=12_000, r=1.25):
+def band_activity_coefficient(
+    t, L, delta_t=100, k=None, start_activating=500, finish_activating=12_000
+):
+    def t_l_gp(
+        L,
+        start_activating=start_activating,
+        finish_activating=finish_activating,
+        r=1.25,
+    ):
         weights = [r**i for i in range(L)]  # 0, 2, 4, ...
         s = sum(weights)
-        strides = [total * w / s for w in weights]  # divide interval into gp-spaced
-        asc = [dens_start + sum(strides[:i]) for i in range(L)]
+        strides = [
+            finish_activating * w / s for w in weights
+        ]  # divide interval into gp-spaced
+        asc = [start_activating + sum(strides[:i]) for i in range(L)]
         return asc[::-1]  # reversed
 
-    # def t_l(level):
-    # return dens_start + (L - 1 - level) * stride
-
     t_unlock = t_l_gp(L)
-    print(f"{t_unlock=}")
     beta_bands = torch.tensor(
-        [k * smoothstep((t - t_unlock[l]) / delta_t) for l in range(L)],
+        [smoothstep((t - t_unlock[l]) / delta_t) for l in range(L)],
         dtype=torch.float32,
     )
-    beta_residual = k
+    beta_residual = 1
     return beta_bands, beta_residual

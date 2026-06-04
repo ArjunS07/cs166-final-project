@@ -71,12 +71,16 @@ from hierarchical_gs.datasets.traj import (
     generate_interpolated_path,
     generate_spiral_path,
 )
+from hierarchical_gs.pyramid import (
+    band_activity_coefficient,
+    build_pyramid_fullres,
+    calc_l_max,
+)
 
 GsplatRenderTabState = (
     None  # imported lazily in Runner.__init__ when disable_viewer=False
 )
 GsplatViewer = None
-from hierarchical_gs.pyramid import beta, build_pyramid_fullres
 
 
 @dataclass
@@ -857,10 +861,44 @@ class Runner:
         )
         trainloader_iter = iter(trainloader)
 
+        # Hierarchical loss: Calculate normalizer estimates upfront
+        NORMALIZER_VIEWS = len(trainloader)  # costs very little and worth it
+        temp_iter = iter(trainloader)  # preserves trainloader for training
+        all_mean_bands = []
+        all_mean_residuals = []
+        L = calc_l_max(img=next(iter(trainloader))["image"])
+        for i in range(NORMALIZER_VIEWS):
+            try:
+                batch = next(temp_iter)
+                img = batch["image"]
+                img_bands, img_residual = build_pyramid_fullres(img, l_max=L)
+                mean_bands = img_bands.abs().mean(dim=[1, 2, 3, 4])
+                mean_power_residual = img_residual.abs().mean()  # scalar
+                all_mean_bands.append(mean_bands)
+                all_mean_residuals.append(mean_power_residual)
+            except StopIteration:
+                break
+        all_mean_bands = torch.stack(all_mean_bands)  # N, L
+        all_mean_residuals = torch.stack(all_mean_residuals)  # N
+
+        band_normalizers = 1.0 / (all_mean_bands.mean(dim=0) + 1e-6)  # L
+        residual_normalizer = 1.0 / (all_mean_residuals.mean(dim=0) + 1e-6)
+        # Normalize final weights to sum to L + 1
+        total = band_normalizers.sum() + residual_normalizer
+        DESIRED_TOTAL_WEIGHT = L + 1
+        band_normalizers = band_normalizers * (DESIRED_TOTAL_WEIGHT / total)
+        residual_normalizer = residual_normalizer * (DESIRED_TOTAL_WEIGHT / total)
+
+        # Check
+        assert torch.isclose(
+            band_normalizers.sum() + residual_normalizer, torch.tensor(float(L + 1))
+        )
+        print(f"band_normalizers: {band_normalizers.tolist()}")
+        print(f"residual_normalizer: {residual_normalizer.item():.4f}")
+
         # Training loop.
         global_tic = time.time()
         last_val_psnr: Optional[float] = None  # for train-test PSNR gap
-        ema_r_norm: Optional[list] = None  # per-band EMA of normalized residual
 
         pbar = tqdm.tqdm(range(init_step, max_steps))
         for step in pbar:
@@ -961,8 +999,14 @@ class Runner:
             ren = colors.permute(0, 3, 1, 2).contiguous()
             err_bands, err_residual = build_pyramid_fullres(gt - ren, l_max)
 
-            beta_bands, beta_residual = beta(t=step, L=l_max + 1)  # (L,), scalar
-            beta_bands = beta_bands.to(err_bands)  # cast dtype and device
+            band_activity_coeffs, residual_activity_coeff = band_activity_coefficient(
+                t=step, L=l_max + 1
+            )  # (L,), scalar
+            band_activity_coeffs = band_activity_coeffs.to(
+                err_bands
+            )  # cast dtype and device
+            beta_bands = band_normalizers * band_activity_coeffs
+            beta_residual = residual_normalizer * residual_activity_coeff
 
             # First normalize, then weight by beta
             loss_bands = (
