@@ -1133,9 +1133,7 @@ class Runner:
                     for l_idx in range(l_max + 1):
                         # just write the weight for reference
                         self.writer.add_scalar(
-                            f"freq/beta_band_{l_idx}",
-                            beta_bands[l_idx].item(),
-                            step,
+                            f"freq/beta_band_{l_idx}", beta_bands[l_idx].item(), step
                         )
                         raw_err = torch.abs(err_bands[l_idx]).mean().item()
                         self.writer.add_scalar(f"freq/raw_err_{l_idx}", raw_err, step)
