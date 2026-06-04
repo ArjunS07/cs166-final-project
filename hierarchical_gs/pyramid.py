@@ -11,7 +11,7 @@ h2d = torch.outer(h1d, h1d)  # 5 x 5
 
 def calc_l_max(img=None, H=None, W=None):
     if img is not None:
-        H, W = img.shape[:-2:]
+        H, W = img.shape[-2:]
     else:
         assert H is not None and W is not None
     return int(np.floor(np.log2(min(H, W) - 1)) - 2)
