@@ -862,18 +862,18 @@ class Runner:
         trainloader_iter = iter(trainloader)
 
         # Hierarchical loss: Calculate normalizer estimates upfront
-        NORMALIZER_VIEWCOUNT = len(trainloader)  # costs very little and worth it
+        NORMALIZER_VIEWCOUNT = len(trainloader)
         temp_iter = iter(trainloader)  # preserves trainloader for training
         all_mean_bands = []
         all_mean_residuals = []
-        L = calc_l_max(img=next(iter(trainloader))["image"])
-        print(f"{L=}, {NORMALIZER_VIEWCOUNT=}")
+        l_max = calc_l_max(img=next(iter(trainloader))["image"])
+        print(f"{l_max=}, {NORMALIZER_VIEWCOUNT=}")
         for i in range(NORMALIZER_VIEWCOUNT):
             try:
                 batch = next(temp_iter)
                 img = batch["image"]  # N, H, W, C
                 img = img.permute(0, 3, 1, 2)  # N, C, H, W
-                img_bands, img_residual = build_pyramid_fullres(img, l_max=L)
+                img_bands, img_residual = build_pyramid_fullres(img, l_max=l_max)
                 mean_bands = img_bands.abs().mean(dim=[1, 2, 3, 4])
                 mean_power_residual = img_residual.abs().mean()  # scalar
                 all_mean_bands.append(mean_bands)
@@ -887,13 +887,13 @@ class Runner:
         residual_normalizer = 1.0 / (all_mean_residuals.mean(dim=0) + 1e-6)
         # Normalize final weights to sum to L + 1
         total = band_normalizers.sum() + residual_normalizer
-        DESIRED_TOTAL_WEIGHT = L + 1
+        DESIRED_TOTAL_WEIGHT = l_max + 1  # distribute evenly across bands + residual
         band_normalizers = band_normalizers * (DESIRED_TOTAL_WEIGHT / total)
         residual_normalizer = residual_normalizer * (DESIRED_TOTAL_WEIGHT / total)
 
         # Check
         assert torch.isclose(
-            band_normalizers.sum() + residual_normalizer, torch.tensor(float(L + 1))
+            band_normalizers.sum() + residual_normalizer, torch.tensor(float(l_max + 1))
         )
         print(f"band_normalizers: {band_normalizers.tolist()}")
         print(f"residual_normalizer: {residual_normalizer.item():.4f}")
@@ -997,16 +997,16 @@ class Runner:
             # pixels, colors are (1, H, W, 3) -> (1, 3, H, W) for conv2d
             gt: torch.Tensor = pixels.permute(0, 3, 1, 2).contiguous()
             ren = colors.permute(0, 3, 1, 2).contiguous()
-            err_bands, err_residual = build_pyramid_fullres(gt - ren, L)
+            err_bands, err_residual = build_pyramid_fullres(gt - ren, l_max)
 
             band_activity_coeffs, residual_activity_coeff = band_activity_coefficient(
-                t=step, L=L + 1
+                t=step, L=l_max + 1
             )  # (L,), scalar
-            band_activity_coeffs = band_activity_coeffs.to(
-                err_bands
-            )  # cast dtype and device
-            beta_bands = band_normalizers * band_activity_coeffs
-            beta_residual = residual_normalizer * residual_activity_coeff
+            band_activity_coeffs = band_activity_coeffs.to(err_bands)
+            band_normalizers_d = band_normalizers.to(err_bands)
+            residual_normalizer_d = residual_normalizer.to(err_bands)
+            beta_bands = band_normalizers_d * band_activity_coeffs
+            beta_residual = residual_normalizer_d * residual_activity_coeff
 
             # First normalize, then weight by beta
             loss_bands = (
@@ -1128,7 +1128,7 @@ class Runner:
 
                 # Frequency-loss-specific diagnostics
                 with torch.no_grad():
-                    for l_idx in range(L + 1):
+                    for l_idx in range(l_max + 1):
                         # just write the weight for reference
                         self.writer.add_scalar(
                             f"freq/beta_band_{l_idx}",
