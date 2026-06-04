@@ -71,6 +71,7 @@ from hierarchical_gs.datasets.traj import (
     generate_interpolated_path,
     generate_spiral_path,
 )
+from hierarchical_gs.freq_aware_strategy import FreqAwareStrategy
 from hierarchical_gs.pyramid import (
     band_activity_coefficient,
     build_pyramid_fullres,
@@ -1096,6 +1097,25 @@ class Runner:
             if cfg.scale_reg > 0.0:
                 loss += cfg.scale_reg * torch.exp(self.splats["scales"]).mean()
 
+            # Band-0 specific gradient for FreqAwareStrategy densification
+            if (
+                self.cfg.use_hierarchical
+                and isinstance(self.cfg.strategy, FreqAwareStrategy)
+                and self.cfg.strategy.track_band_0
+                and step < self.cfg.strategy.refine_stop_iter
+                and beta_bands[0].item() > 0  # band-0 inactive before ~step 6572
+            ):
+                loss_band_0 = (
+                    beta_bands[0] * torch.abs(err_bands[0]).mean(dim=(-3, -2, -1))
+                ).mean()
+                grad_band_0 = torch.autograd.grad(
+                    (1.0 - alpha) * loss_band_0,
+                    info[self.cfg.strategy.key_for_gradient],
+                    retain_graph=True,
+                    create_graph=False,
+                )[0]
+                info["grad2d_band_0"] = grad_band_0.detach()
+
             loss.backward()
 
             desc = f"loss={loss.item():.3f}| sh degree={sh_degree_to_use}| "
@@ -1163,6 +1183,24 @@ class Runner:
                     self.writer.add_scalar(
                         "freq/scaled_err_residual", scaled_err_residual, step
                     )
+
+                if isinstance(self.cfg.strategy, FreqAwareStrategy) and self.cfg.strategy.track_band_0:
+                    b0_state = self.strategy_state.get("grad2d_band_0")
+                    count_state = self.strategy_state.get("count")
+                    if b0_state is not None and count_state is not None:
+                        with torch.no_grad():
+                            b0_avg = b0_state / count_state.clamp_min(1)
+                            self.writer.add_scalar("freq/grad_band_0_mean", b0_avg.mean().item(), step)
+                            self.writer.add_scalar("freq/grad_band_0_max", b0_avg.max().item(), step)
+                            self.writer.add_scalar(
+                                "freq/grad_band_0_frac_above_thresh",
+                                (b0_avg > self.cfg.strategy.grow_grad2d_band_0).float().mean().item(),
+                                step,
+                            )
+                            agg_state = self.strategy_state.get("grad2d")
+                            if agg_state is not None:
+                                agg_avg = agg_state / count_state.clamp_min(1)
+                                self.writer.add_scalar("freq/grad_agg_mean", agg_avg.mean().item(), step)
 
                 # if cfg.depth_loss:
                 # self.writer.add_scalar("train/depthloss", depthloss.item(), step)
@@ -1287,7 +1325,6 @@ class Runner:
                 scheduler.step()
 
             # Run post-backward steps after backward and optimizer
-            n_gs_before_refine = len(self.splats["means"])
             if isinstance(self.cfg.strategy, DefaultStrategy):
                 self.cfg.strategy.step_post_backward(
                     params=self.splats,
