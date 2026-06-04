@@ -1101,19 +1101,22 @@ class Runner:
                 loss += cfg.scale_reg * torch.exp(self.splats["scales"]).mean()
 
             # Band-0 specific gradient for FreqAwareStrategy densification
+            _means2d = info.get(self.cfg.strategy.key_for_gradient)
             if (
                 self.cfg.use_hierarchical
                 and isinstance(self.cfg.strategy, FreqAwareStrategy)
                 and self.cfg.strategy.track_band_0
                 and step < self.cfg.strategy.refine_stop_iter
                 and beta_bands[0].item() > 0  # band-0 inactive before ~step 6572
+                and _means2d is not None
+                and (_means2d.requires_grad or _means2d.grad_fn is not None)
             ):
                 loss_band_0 = (
                     beta_bands[0] * torch.abs(err_bands[0]).mean(dim=(-3, -2, -1))
                 ).mean()
                 grad_band_0 = torch.autograd.grad(
                     (1.0 - alpha) * loss_band_0,
-                    info[self.cfg.strategy.key_for_gradient],
+                    _means2d,
                     retain_graph=True,
                     create_graph=False,
                 )[0]
