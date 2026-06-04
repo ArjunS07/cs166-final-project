@@ -1015,14 +1015,16 @@ class Runner:
             ).mean(dim=(-3, -2, -1))  # (L, N): mean over C,H,W
             loss_bands = beta_bands[:, None] * loss_bands
 
-            loss_bands = loss_bands.sum(dim=0)  # weight per band, sum over L -> (N,)
+            loss_bands_total = loss_bands.sum(
+                dim=0
+            )  # weight per band, sum over L -> (N,)
 
-            loss_resid = beta_residual * (
+            loss_residual = beta_residual * (
                 # normalizer_residual[..., None, None] *
                 torch.abs(err_residual)  # (N, C, H, W)
             ).mean(dim=(-3, -2, -1))  # (N,)
             loss_freq = (
-                loss_bands + loss_resid
+                loss_bands_total + loss_residual
             ).mean()  # batch mean, should just collapse dimension
 
             # Now, only use the pyramid loss necessary
