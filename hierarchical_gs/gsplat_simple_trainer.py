@@ -871,7 +871,8 @@ class Runner:
         for i in range(NORMALIZER_VIEWCOUNT):
             try:
                 batch = next(temp_iter)
-                img = batch["image"]
+                img = batch["image"]  # N, H, W, C
+                img = img.permute(0, 3, 1, 2)  # N, C, H, W
                 img_bands, img_residual = build_pyramid_fullres(img, l_max=L)
                 mean_bands = img_bands.abs().mean(dim=[1, 2, 3, 4])
                 mean_power_residual = img_residual.abs().mean()  # scalar
