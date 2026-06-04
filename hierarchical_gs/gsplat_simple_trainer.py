@@ -952,50 +952,17 @@ class Runner:
             else:
                 l1loss = F.l1_loss(colors, pixels)
 
+            # MARK: Pyramid loss
+            # Always calculate and log pyramid loss for testing
+            l_max = int(np.floor(np.log2(min(height, width) - 1)) - 2)
+
+            # pixels, colors are (1, H, W, 3) -> (1, 3, H, W) for conv2d
+            gt: torch.Tensor = pixels.permute(0, 3, 1, 2).contiguous()
+            ren = colors.permute(0, 3, 1, 2).contiguous()
+            err_bands, err_residual = build_pyramid_fullres(gt - ren, l_max)
+
             if self.cfg.use_hierarchical and step < self.cfg.strategy.refine_stop_iter:
-                """
-                The pyramid is a linear operator, so we _could_ calculate the error first
-                and take its pyramid directly.
-                Except: we need to calculate gt_bands and gt_residuals _once_ to get
-                the per-band normalizers.
-
-                This codebase is structured such that there is no easy way to calculate
-                and store them once. So if we have to compute gt_bands and gt_residuals
-                every loop, it is equivalent to calculate the error bands and error residuals
-                or the ren_bands and ren_residuals; and slightly nicer for logging
-                """
-                l_max = int(np.floor(np.log2(min(height, width) - 1)) - 2)
-
-                # pixels, colors are (1, H, W, 3) -> (1, 3, H, W) for conv2d
-                gt: torch.Tensor = pixels.permute(0, 3, 1, 2).contiguous()
-                ren = colors.permute(0, 3, 1, 2).contiguous()
-                with torch.no_grad():
-                    gt_bands, gt_residual = build_pyramid_fullres(
-                        gt, l_max
-                    )  # (L, N, C, H, W), (N, C, H, W)
-
-                ren_bands, ren_residual = build_pyramid_fullres(
-                    ren, l_max
-                )  # (L, N, C, H, W), (N, C, H, W)
-                assert gt_bands.shape == ren_bands.shape
-                assert gt_residual.shape == ren_residual.shape
-
-                err_bands, err_residual = (
-                    gt_bands - ren_bands,
-                    gt_residual - ren_residual,
-                )  # (L, N, C, H, W), (N, C, H, W)
-                # Normalize by scalar in every band for fair loss weighting
-                # normalizer_bands = 1.0 / (
-                #     torch.mean(torch.abs(gt_bands), dim=(-2, -1)) + 1e-6
-                # )  # L, N, C
-                # normalizer_residual = 1.0 / (
-                #     torch.mean(torch.abs(gt_residual), dim=(-2, -1)) + 1e-6
-                # )  # N, c
-
-                # TODO: lie about dens end earlier
-                beta_bands, beta_residual = beta(
-                    t=step, L=l_max + 1, dens_end=10_000
-                )  # (L,), scalar
+                beta_bands, beta_residual = beta(t=step, L=l_max + 1)  # (L,), scalar
                 beta_bands = beta_bands.to(err_bands)  # cast dtype and device
 
                 # First normalize, then weight by beta
@@ -1126,34 +1093,26 @@ class Runner:
                                 beta_bands[l_idx].item(),
                                 step,
                             )
+                            raw_err = torch.abs(err_bands[l_idx]).mean().item()
+                            self.writer.add_scalar(
+                                f"freq/raw_err_{l_idx}", raw_err, step
+                            )
+                            scaled_err = torch.abs(loss_bands[l_idx]).mean().item()
+                            self.writer.add_scalar(
+                                f"freq/scaled_err_{l_idx}", scaled_err, step
+                            )
+
                         self.writer.add_scalar(
                             "freq/beta_residual", float(beta_residual), step
                         )
-                        # Per-band raw and normalized residuals
-                        for l_idx in range(l_max + 1):
-                            r_raw = torch.abs(err_bands[l_idx]).mean().item()
-                            self.writer.add_scalar(
-                                f"freq/r_raw_band_{l_idx}", r_raw, step
-                            )
-                            r_norm_val = (
-                                (
-                                    torch.abs(err_bands[l_idx])
-                                    # * normalizer_bands[l_idx, ..., None, None]
-                                )
-                                .mean()
-                                .item()
-                            )
-                            self.writer.add_scalar(
-                                f"freq/r_norm_band_{l_idx}", r_norm_val, step
-                            )
-                            if ema_r_norm is None:
-                                ema_r_norm = [r_norm_val] * (l_max + 1)
-                            ema_r_norm[l_idx] = (
-                                0.99 * ema_r_norm[l_idx] + 0.01 * r_norm_val
-                            )
-                            self.writer.add_scalar(
-                                f"freq/r_norm_ema_band_{l_idx}", ema_r_norm[l_idx], step
-                            )
+                        raw_err_residual = torch.abs(err_residual).mean().item()
+                        self.writer.add_scalar(
+                            "freq/raw_err_residual", raw_err_residual, step
+                        )
+                        scaled_err_residual = torch.abs(loss_residual).mean().item()
+                        self.writer.add_scalar(
+                            "freq/scaled_err_residual", scaled_err_residual, step
+                        )
 
                 # if cfg.depth_loss:
                 # self.writer.add_scalar("train/depthloss", depthloss.item(), step)
