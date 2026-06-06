@@ -185,13 +185,10 @@ def rasterize_from_camera_view(
     view.cov_2d = J @ view.cov_camera_3d @ J.transpose(-2, -1)
 
     # CULL 3: Cull Gaussians with less than estimated 99% confidence of intersecting the view frustum. Approximate this as 3 stddev from the mean in each direction
-    a_eig = view.cov_2d[:, 0, 0] + S_ADD_TO_COV2D_DIAG
-    b_eig = view.cov_2d[:, 0, 1]
-    d_eig = view.cov_2d[:, 1, 1] + S_ADD_TO_COV2D_DIAG
-    mid = (a_eig + d_eig) / 2
-    delta = torch.sqrt(((a_eig - d_eig) / 2).pow(2) + b_eig.pow(2)).clamp(min=0)
-    lambda_max = (mid + delta).clamp(min=0)
-    radius_px = (3 * torch.sqrt(lambda_max)).ceil().int()  # (N,) scalar
+    var_max = (
+        torch.maximum(view.cov_2d[:, 0, 0], view.cov_2d[:, 1, 1]) + S_ADD_TO_COV2D_DIAG
+    )
+    radius_px = (3 * torch.sqrt(var_max)).ceil().int()  # (N,)
     frustum_intersection_mask = (
         (view.pi + radius_px >= 0)
         & (view.pi - radius_px < w)
@@ -201,9 +198,7 @@ def rasterize_from_camera_view(
     view.update_mask(frustum_intersection_mask)
 
     # Calculate view-dependent colors
-    camera_pos_world = (
-        t  # (3,), C2W: translation column IS the camera position in world space
-    )
+    camera_pos_world = t  # (3,), translation is the camera position in world space
     unit_view_dirs = view.mu_3d - camera_pos_world
     unit_view_dirs = unit_view_dirs / unit_view_dirs.norm(dim=-1, keepdim=True)
 
@@ -230,7 +225,8 @@ def rasterize_from_camera_view(
 
     """
     Now, we prepare the tile rasterizer.
-    1. Expand the list of Gaussians so that it is n_gaussians * n_overlaps
+    1. Expand the list of Gaussians so that it is sum^{n_gaussians} t_i,
+    where t is the number of tiles whose extent intersects the confidence interval of the i-th Gaussian
     2. Prepare 64-bit sort keys. Keys are tile_idx << 32 + projected depth
     3. argsort list of gaussians by keys
     4. find tile boundaries in list using high key bits
@@ -326,7 +322,7 @@ def rasterize_from_camera_view(
     At this point, the entries in (sorted_tile_ids, sorted_gaussian_idx)
     are sorted by tile and depth
 
-    Our goal is to produce a 1D array of length N containing, for each tile, the offset into the M-length arrays where that tile's gaussians begin
+    Our goal is to produce a 1D array of length n_tiles containing, for each tile, the offset into the M-length arrays where that tile's gaussians begin
     """
     tile_gaussian_start = torch.full(
         (n_tiles + 1,), len(order), device=device, dtype=torch.long
