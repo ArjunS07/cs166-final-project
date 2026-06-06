@@ -41,8 +41,8 @@ def build_pyramid_fullres(
         dilation = 2**level
         pad = 2 * dilation
         # (k-1)*d/2 = 4d/2 = 2d
-        x = F.pad(G_pyramid[-1], (pad, pad, pad, pad), mode="reflect")
-        x = F.conv2d(img, kernel, dilation=dilation, groups=C, padding=0)
+        x = F.pad(img, (pad, pad, pad, pad), mode="reflect")
+        x = F.conv2d(x, kernel, dilation=dilation, groups=C, padding=0)
         G_pyramid.append(x)
 
     bands = torch.stack(
