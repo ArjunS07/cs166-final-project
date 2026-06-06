@@ -12,6 +12,9 @@
 \addbibresource{references.bib}
 \usepackage{hyperref}
 \usepackage{titling}
+\usepackage{float}
+\usepackage{booktabs}
+\usepackage{subcaption}
 
 \setlength{\droptitle}{-4em}
 \pretitle{\begin{center}\large\bfseries}
@@ -23,9 +26,9 @@
 
 \usepackage{titlesec}
 
-\title{CS 166 Final Project: Frequency Band-Aware Gaussian Splatting Supervision}
+\title{Frequency Band-Aware Gaussian Splatting Supervision}
 \author{Arjun Sharma}
-\date{Spring 2026}
+\date{CS 166 Final Project, Spring 2026}
 
 \begin{document}
 
@@ -33,8 +36,17 @@
 
 \section{Introduction}
 
+3-D Gaussian Splatting \cite{kerbl20233d} is a technique for the \textit{novel view synthesis} problem: generating accurate 2-D views of a 3-D scene from arbitrary viewing angles given a limited set of 2-D views of the scene. It represents the scene as a point cloud of anisotropic 3-D Gaussians parametrized by positions, covariances, colors, and opacities, and efficiently renders 2-D pixel values by alpha-compositing the colors of the Gaussians the pixel overlaps with. Since it was originally introduced in 2023, it has become a leading technique due to its accuracy, explicit representation of the geometry of the scene with Gaussian primitives, and extremely fast training time ($\sim$ 30-60 minutes for a complicated scene) as well as rendering time (effectively real-time on a consumer-grade GPU).
+
+For all its advantages, 3DGS reconstruction quality and practical applicability are still imperfect. A common failure mode is the production of `floater' artefacts \cite{wang2025low} in 3DGS scenes. Optimizing the appearance from one 2-D viewing angle available during training can induce the creation of Gaussians which do not correspond to any real 3-D geometric structure but are not penalized during training since there is no available view that conflicts with the effects of these Gaussians. Since these floaters correspond to a low reconstruction loss from the available 2-D views, they are not removed. 
+
+A well-established line of previous work analyzes 3DGS and its failure modes from a frequency-space perspective. Gaussian primitives, as argued by \cite{zhou20253dgabsplat}, have an intrinsic low-frequency bias: the Fourier transform of a Gaussian is another Gaussian, such that high-frequency structure in 2-D space is weakly represented by 2-D Gaussians; thus, \cite{zhou20253dgabsplat} replaces Gaussian primitives with Gabor primitives, which, while producing stronger representation power, lack the analytical properties of Gaussians that enable rapid rendering and optimization. FreGS \cite{zhang2024fregs} observes that over-reconstructed regions---where a few large Gaussians cover high-variance areas---produce small pixel gradients under the typical L1 loss used in 3DGS, preventing those Gaussians from being densified through splitting. It combats this by adding Fourier-domain loss, minimizing amplitude and phase discrepancies between the rendered and ground-truth images by progressively increasing the weight of loss in a high-frequency band calculated through a band-pass threshold. Frequency-Aware Gaussian Splatting Decomposition \cite{lavi2025frequency} achieves per-band supervision by rendering $L$ separate images at every training step, where $L$ is the number of desired detail levels. Different sets of Gaussians are maintained per level to enable decomposable rendering. This enables separable rendering but induces significant and superfluous computational overhead for typical rendering settings since it achieves different levels of Gaussians by cloning the entire set of Gaussians every time a new level is introduced.
+
+In my project, I attempt per-band supervision during Gaussian splatting optimization. Motivated by the low-frequency bias of Gaussian primitives, I hypothesize that the typical 3DGS reconstruction loss metric can be decomposed into a low-to-high-frequency curriculum to explicitly encourage progressive coarse-to-fine scene optimization. The decomposition of images into frequency bands is principally calculated based on well-studied properties of the spectral distribution of natural images, and avoids potential artefacts that could be introduced by band-pass approaches such as FreGS \cite{zhang2024fregs}. With this approach, I match or nearly match the 3DGS baseline on a widely-adopted and challenging benchmark scene, using a far more efficient representation (with $2 \times$ fewer Gaussians) while trading off some high-frequency reconstruction detail.
+
+As part of my project, I also re-implemented the renderer for 3DGS from scratch. I dedicate the main report to my attempt to introduce frequency-band supervision and discuss the renderer in Appendix~\ref{sec:rendering}.
+
 \section{Background}
-\subsection{3-D Gaussian Splatting}
 \begin{figure}[htbp]
     \centering
     \includegraphics[width=0.8\textwidth]{figs/3dgs-figure.png}
@@ -44,22 +56,419 @@
 
 As described in \cite{kerbl20233d} and presented in \autoref{fig:3dgs-pipeline}, the typical pipeline for 3DGS is as follows. Given a training set of 2-D views of a scene, run a Structure-from-Motion (SfM) algorithm such as COLMAP \cite{schoenberger2016sfm} to estimate the camera poses which generated those views and to initialize a sparse point cloud of the scene. Then assign a 3-dimensional anisotropic Gaussian---parametrized by its position $p_i$, covariance matrix $\Sigma_i$, opacity $\alpha_i$, and color $\textbf{c}_i$---to each point in the cloud.
 
-Then, at each training iteration, render the scene from the camera poses of a random minibatch of training views. The color $C$ of a pixel is calculated through alpha-compositing the $N$ gaussians it overlaps with\footnote{The points are sorted front-to-back, so the $\prod\limits_{j=1}^{i-1} (1 - \alpha_j)$ term represents the accumulated transmittance up to point $i$ and is used to weight its contribution to the rendered pixel}: $$\textbf{C} = \sum_{i \in N} \textbf{c}_i \alpha_i \prod_{j=1}^{i-1} (1 - \alpha_j)$$
+At each of the typically 30,000 training iterations, render the scene from the camera poses of a random minibatch of training views. The color $C$ of a pixel is calculated through alpha-compositing the $N$ Gaussians it overlaps with\footnote{The points are sorted front-to-back, so the $\prod\limits_{j=1}^{i-1} (1 - \alpha_j)$ term represents the accumulated transmittance up to point $i$ and is used to weight its contribution to the rendered pixel}: \begin{equation}
+    \textbf{C} = \sum_{i \in N} \textbf{c}_i \alpha_i \prod_{j=1}^{i-1} (1 - \alpha_j)
+\end{equation}\label{eq:alpha-composit-color}
+Each 2-D rendered view is compared to the corresponding ground-truth camera view with an L1 difference loss and structural similarity index measure (SSIM \cite{wang2004image}) loss:
+    \begin{align*}
+\mathcal{L} &= (1 - \lambda) \mathcal{L}_1 + \lambda \mathcal{L}_\text{D-SSIM}\\
+&= (1-\lambda)\sum_i \sum_p \left|x_{\text{rendered}}^{(i, p)} - x_{\text{original}}^{(i, p)} \right| + \frac{\lambda}{2}\left(1 - \frac{(2\mu_x\mu_y + c_1)(2 \sigma_{xy} + c_2)}{(\mu_x^2 + \mu_y^2 + c_1)(\sigma_x^2 + \sigma_y^2 + c_2)}\right)
+\end{align*}
+with gradients from the loss being backpropagated to the parameters of the Gaussians.
 
-The rendered view from a camera pose is compared with the correspond ground-truth view with a pixel-space loss function that combines L1 similarity loss with structural similarity index measure (SSIM) loss: \begin{equation*}
-    \mathcal{L} = (1 - \lambda) \mathcal{L}_1 + \lambda \mathcal{L}_\text{D-SSIM}
-\end{equation*}
-This loss is backpropagated through the parameters of the Gaussians. This optimization loop for Gaussian parameters is run for thousands of iterations, typically 30,000. 
+New Gaussians are introduced through adaptive density control for the first 15,000 iterations of scene optimization: Gaussians with large view-space positional gradients (above $\tau = 0.0002$) are assumed to correspond to poorly-reconstructed regions, so small Gaussians matching this criterion are cloned and moved in the direction of the positional gradient to address `under-reconstruction' and large Gaussians are split to address `over-reconstruction'. Additionally, every 100 iterations, Gaussians with $\alpha < \epsilon_\alpha$ are removed. Note that after 15,000 iterations, the number of Gaussians in the scene becomes fixed, and only the parameters of the existing Gaussians are updated.
 
-New Gaussians are introduced through adaptive density control (ADC): Gaussians with large view-space positional gradients (above $\tau = 0.0002$) are assumed to correspond to poorly-reconstructed regions, so small Gaussians matching this criterion are cloned and moved in the direction of the positional gradient to address `under-reconstruction' and large Gaussians are split to address `over-reconstruction'. Additionally, every 100 iterations, Gaussians with $\alpha < \epsilon_\alpha$ are removed.
 
-\subsection{Frequency Band Supervision}
+\section{Method}
 
-Notice that 
+We can restate our goal as being to replace the L1 and SSIM loss terms to enable more informative supervision during 3DGS optimization, specifically, to provide a better gradient signal during the iterations where Gaussians are added or removed, such that the introduction of spurious artefacts is prevented. We achieve this through explicitly controlling the introduction of different frequency levels in the optimization process. We are left with the following degrees of freedom: \begin{enumerate}
+    \item How should the different frequency bands of the image be calculated?
+    \item When should each band be introduced? 
+    \item How exactly should the loss in each band be added into one scalar loss function? Note that it is crucial to systematically weight the bands since the raw gradient magnitude induced by the loss function is used to inform densification. 
+\end{enumerate}
+
+We tackle (1) using ideas from the Laplacian pyramid representation, augmented by knowledge of the typical spectral distribution of natural images to account for (3). We then tune (2) experimentally.
+
+\subsection{Pyramid-based image decomposition}
+
+\subsubsection{Naive downsampling approach}
+The Laplacian pyramid implicitly decomposes an image into frequency bands with the following approach \cite{foundationsCVbook}. \begin{enumerate}
+    \item Calculate a Gaussian pyramid: \begin{enumerate}
+        \item Define $G_0 = I$, the original image.
+        \item Convolve $G_0$ with a Gaussian kernel $h$ with standard deviation $\sigma$. 
+        \item Calculate the next level of the pyramid $G_{l+1}$ by applying a downsampling-by-2 operator $D_l$ and convolving the downsampled image with a Gaussian kernel $h$. $G_{l+1}$ can be expressed as $D_l B_l G_l$ where $B_l$ is the blur operator for that level.
+        \item Repeat until the filter is larger than the image.
+    \end{enumerate}
+    \item Calculate the Laplacian pyramid. The $l$-th level of the pyramid is $L_{l} = G_{l} - U_l B_l G_{l+1}$, where $U_l$ is the upsampling operator which inserts 0s between pixels of the smaller image; and $B_l$ is the same blur operator used when preparing the Gaussian pyramid. The upsampling operator is specifically equal to the adjoint of the downsampling operator \cite{foundationsCVbook}, and can be expressed as \begin{align*}
+        D^T (c)[m, n] &= \begin{cases}
+c[m/2, n/2] & m, n \text{ both even}\\
+0 & \text{otherwise}
+\end{cases}
+    \end{align*}
+    Note that the last level of the Gaussian pyramid does not get included in this calculation, and must be retained to reconstruct the original image. Refer to this level as the `residual' of the pyramid.
+\end{enumerate}
+
+The Gaussian pyramid represents the gradual removal of high-frequency content from the image as levels increase, and one level of a Laplacian pyramid approximately captures the frequency band lost between levels of the Gaussian pyramid. Note that higher $l$ in the Laplacian pyramid corresponds to a lower frequency band.
+
+Intuitively, this gives us a frequency decomposition that we could use to break the 3DGS loss signal into different levels. However, while implementing the project, I realized that we face a complication when trying to calculate gradients. 
+
+Whatever loss function we use needs to allow us to propagate error back to every pixel in the rendered image $I^r$, which can then be propagated back to the individual Gaussians which we know influenced that pixel (for a detailed discussion on rendering, refer to Appendix~\ref{sec:rendering}). However, we apply a series of transformations to the rendered image to prepare its pyramid representation. Suppose we calculate the Gaussian pyramid of the ground-truth image and rendered image separately\footnote{In practice, since the pyramid is a linear operator, we can calculate the error as the difference between the two images and take its Gaussian pyramid directly.} 
+
+Break up the calculation of a pyramid level as $b = B I^r$, $c = Db$, and let the loss be $\ell(c, c^{GT})$. Then, when backpropagating, we obtain
+
+\begin{align*}
+\frac{\partial \ell}{\partial I^r}
+&=
+\frac{\partial b}{\partial I^r}^{T}
+\frac{\partial c}{\partial b}^{T}
+\frac{\partial \ell}{\partial c} \\
+&=
+B^{T} D^{T}
+\frac{\partial \ell}{\partial c}.
+\end{align*}
+
+Notice that we take the adjoint of the downsampling operator during the backpropagation to upscale the image back to the same dimensions as the rendered image, which inserts 0s at odd pixels, such that the final value at those pixels is only from the blur $(B = B^T)$. In practice, this means that the gradient we report at a pixel location is \textit{unrelated to the original rendering} at every pixel. This is due to the loss of information during repeated downsampling. The pixels which do retain information are selected as an artefact of their indices relative to the downsampling operation.
+
+We therefore need to design a pyramid which contains different frequency bands but maintains a constant resolution to avoid incorrect gradients from downsampling.
+
+\subsubsection{Avoiding downsampling}
+
+We could try to prepare the pyramid without downsampling, i.e., prepare a Gaussian pyramid at constant resolution with successive blurring, and prepare frequency bands in a Laplacian pyramid by taking the difference between levels of the Gaussian pyramid.
+
+We can analyze the exact bands that this process gives us through frequency-space analysis. Define the kernel used as $h$, with variance $\sigma$. With no downsampling, \begin{align*}
+G_0 &= I\\
+G_1 &= G_0 * h\\
+G_2 &= G_1 * h = (G_0) * (h*h) \tag{Associativity of convolution}\\
+\vdots\\
+G_l &= G_0 * k_l
+\end{align*}
+with $k_l$ equal to a Gaussian kernel with variance $l \sigma^2$ and standard deviation $\sigma^{(l)} = \sigma \sqrt{l}$, since the convolution of two Gaussians is another Gaussian whose variance is the sum of original variances \cite{chung_diffusion_gaussian_kernel}.
+
+Then, the Laplacian pyramid levels can be interpreted as: \begin{align*}
+    L_l &= G_l - G_{l+1}\\
+    \implies \hat{L_l} &= \hat{I}(\omega) \cdot \hat{k}_l(\omega) - \hat{I}(\omega) \hat{k}_{l+1}(\omega) \tag{Convolution theorem}\\
+    \therefore \hat{L}_l &= \hat{I}(\omega) \cdot [ \hat{k}_l(\omega) - \hat{k}_{l+1}(\omega)]
+\end{align*}
+
+In Fourier space, we can view the $l$-th level of the pyramid as a multiplication of the image with the difference between the Fourier transformation of the cumulative filters $\hat{k}_{l}$ and $\hat{k}_{l+1}$ for the two corresponding levels of the Gaussian pyramid. We can therefore view the band represented by this level of the pyramid $\hat{L}_l$ as being `active' (significantly nonzero) when $\hat{k}_l(\omega) - \hat{k}_{l+1}(\omega)$ is active. This approximately corresponds to a radial interval in  frequency space between some cutoff frequencies $\omega_c^l$ and $\omega_c^{l+1}$, since  $\hat{k}_l(\omega) - \hat{k}_{l+1}(\omega) $ is symmetric and close to 0 near the centre where the Gaussian PDF is high for both, and 0 far from the center where the Gaussian PDF is very low for both. This is visualized in \autoref{fig:viz-freq}.
+
+\begin{figure}[htbp]
+    \centering
+
+    \begin{subfigure}{\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figs/gaussian_spectra.png}
+    \end{subfigure}
+
+    \vspace{0.5em}
+
+    \begin{subfigure}{\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{figs/laplacian_spectra.png}
+    \end{subfigure}
+
+    \caption{Schematic frequency-space visualization of filters used for the Gaussian and Laplacian pyramids. The Gaussian pyramid is created by multiplying the image spectrum with the decaying Gaussian kernels (seen above), which become increasingly low-frequency-biased as levels progress. The Laplacian pyramid levels are defined by a multiplication of the image spectrum with an annular filter, where most of their power approximately spans between cutoff frequencies $\omega_c^l$ and $\omega_c^{l+1}$.}
+    \label{fig:viz-freq}
+\end{figure}
+
+The implication of this is that the distribution of the power spectrum across our pyramidal bands, calculated as a frequency-space multiplication of $\hat{k}_l(\omega) - \hat{k}_{l+1}(\omega)$ with the image, is dictated by our choice of kernel $h$, which controls the cumulative kernel $k_l$ and its Fourier transform $\hat{k}_l(\omega)$. 
+
+We now examine what this power spectrum looks like, and design a kernel which results in a more desirable power spectrum.
+
+\subsubsection{Power spectrum analysis}
+
+The cutoff frequency $\omega_c^l$ for a level will be inversely proportional to its standard deviation $\sigma^{(l)}$, since, if we define the cutoff frequency as the frequency at which the power reaches some fraction of its peak value $C$, we get \begin{align*}
+\hat{k}_l(\omega_c)
+&= C\\
+\exp\!\left(
+-\frac{(\sigma^{(l)})^2 \omega_c^2}{2}
+\right)
+&= C\\
+-\frac{(\sigma^{(l)})^2 \omega_c^2}{2}
+&= \ln C\\
+\omega_c^2
+&= \frac{-2\ln C}{(\sigma^{(l)})^2}\\
+\omega_c
+&= \frac{\sqrt{-2\ln C}}{\sigma^{(l)}}\\
+\therefore \omega_c &\propto \frac{1}{\sigma^{(l)}}.
+\end{align*}
+
+using the fact that the Fourier transform of a Gaussian with standard deviation $\sigma$ is another Gaussian-shaped function with standard deviation $\frac{1}{\sigma}$ \cite{chung_diffusion_gaussian_kernel}. 
+
+Recalling, from the previous section, the derivation that $k_l$ in image space is a Gaussian kernel with standard deviation $\sigma \sqrt{l}$, $\hat{k}_{l}$ and $\hat{k}_{l+1}$ are Gaussian-shaped with standard deviations $\frac{1}{\sigma^{(l)}} = \frac{1}{\sigma \sqrt{l}}$ and $\frac{1}{\sigma^{(l+1)}} = \frac{1}{\sigma \sqrt{l+1}}$.
+
+This means that for a naive non-downsampling Laplacian pyramid, we automatically get, chosen by the kernel $h$'s standard deviation $\sigma$, $$
+\omega_c^{(l)} \propto \frac{1}{\sigma \sqrt{l}}.
+$$
+
+\subsubsection{Ideal power spectrum}
+
+It is well-established\cite{ruderman1997origins} \footnote{And discussed in the Inverse Problems lecture of CS 166} that the power spectrum of natural images tends to follow an inverse power law $S(k) = A/k^{2 - \eta}$ where $k$ is the magnitude of spatial frequency, $\eta$ is a small error value, and $A$ is a constant determining image contrast \cite{ruderman1997origins}.
+
+If this assumption holds, i.e., if power falls with an inverse square law, there would be equal energy in equal \textit{octave} bands, and hence the information content provided by each octave band will be about equal \cite{field1987relations}\footnote{This turns out to be a well-studied property the vision sensors of living beings exploit}. 
+
+To respect this power distribution and get equal informational content in all power bands `for free', it would therefore be ideal for our filter $h$ to be designed in such a way that cutoffs are spaced in octaves, i.e., $$\omega_c^* \propto \frac{1}{2^l}$$ such that higher levels impose half the frequency cutoff of the previous level.
+
+We can solve for this analytically: 
+    \begin{align*}
+&\omega_c^{(l)} \propto \frac{1}{2^l}\\
+\iff &\frac{1}{\sigma^{(l)}} \propto \frac{1}{2^l}\\
+\iff &\sigma^{(l)} \propto 2^{(l)}
+\end{align*}
+
+The standard deviation of our Gaussian kernels must therefore \textit{double} at every level in image space.
+
+\subsubsection{A kernel with doubling standard deviation}
+
+It turns out that the `a trous' (`with holes') approach, which is widely adopted in contexts such as astronomical imaging \cite{starck2011starlet}, perfectly satisfies this requirement for us. Define a dilated kernel \cite{wang2019multi} with dilation $d$ as an original kernel $h$ with $d$ extra `holes' in every row and column (as visualized in \autoref{fig:dilated}).
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.8\textwidth]{figs/dilated.png}
+    \caption{Visualization of dilated kernel, sourced from \cite{wang2019multi}}
+    \label{fig:dilated}
+\end{figure}
+
+Defining the kernel $k_l$ as a dilation with $d = 2^l$ on the base kernel $h$ with base standard deviation $\sigma$ effectively enforces $\sigma^{(l)} \propto 2^l \sigma$. 
+
+We can therefore define our Gaussian pyramid with $G_l = G_0 * k_l$, with $k_l$ defined in the above way. The dilated width of the originally $(a \times a)$ kernel is $(a - 1)d + 1$, so the padding is calculated as $\frac{((a-1)d + 1) - 1}{2}$, using the \texttt{reflect} option. This is merely 2$d$ if the kernel $a = 5$, which is the case when using the standard b-spline kernel for the Laplacian pyramid from Burt and Adelson \cite{burt1983multiresolution}. 
+
+In practice, we empirically confirm that this gives us the desired results. If we decompose all the training views for the scene we optimize in 3DGS into their pyramids as defined in the above way, and take the average magnitude across all color channels at each level, and normalize them so that they sum to the number of levels $L$ + 1, we get $[0.812, 0.980, 1.027, 1.047, 1.072, 0.993]$, which is close to 1 almost everywhere. We add $+1$ to account for the additional level of the residual, whose normalized value is 0.068. 
+
+\subsection{Scheduler}
+
+Now that we have defined a kernel which gives us a pyramid with an approximately equal energy distribution across levels, we decide how to schedule the introduction of new levels. 
+
+The final approach we take that ends up empirically succeeding is to always include the residual band, and calculate the introduction of new levels during optimization with a geometric series. Specifically, calculate a geometric series $g_l$ with first value 1 and $r = 1.25$ of length equal to the number of levels $L + 1$. Sum them and normalize each value against the sum. Flip the order of the intervals so $g_{i}$ walks the pyramid from low to high frequencies. Then produce values along the interval $[a, b]$ where $a = 500$ and $b = 8{,}000$ are the start and end of the curriculum window (in iterations), and the $l$-th level is introduced at $a + g_l \cdot (b - a)$. 
+
+This gives more optimization time  between the introduction of higher frequencies, which are harder to optimize, and less to lower frequencies. We find that this works better than a simple approach like constant intervals. 
+
+\subsection{Loss}
+
+We define the \textit{band loss} as \begin{align*}
+    \mathcal{L}_{f} = (1 - \lambda) \sum_{v=1}^{\text{views}} \sum_{l=1}^L \beta_l(t) \left|x_{\text{rendered}}^{(v, l)} - x_{\text{original}}^{(v, l)} \right|
+\end{align*}
+
+where $\beta_l(t)$ is based on the schedule. It is equal to 0 if the level $l$ has not been unlocked, i.e., if $t$ is not high enough yet to activate the interval $g_l$. Once activated, it is equal to a value calibrated for that scene for that level, calculated as the average magnitude across all color channels at each level, normalized so that they sum to the number of levels $L$ + 1. 
+
+Standard 3DGS loss is defined as \begin{align*}
+    \mathcal{L}_{\text{GS}} = (1 - \lambda) \sum_{v=1}^{\text{views}} \left|x_{\text{rendered}}^{(v)} - x_{\text{original}}^{(v)} \right| + \lambda \mathcal{L}_\text{D-SSIM}
+\end{align*}
+
+
+Then:
+\begin{enumerate}
+    \item From iteration $t$=0 to 11,000 (an empirically tuned value), only use $\mathcal{L}_{f}$
+    \item From iteration 11,000 to 14,000, interpolate between $\mathcal{L}_{f}$ and $\mathcal{L}_{\text{GS}}$ 
+    \item From iteration 14,000 onwards (up to the typical 30,000 limit), just use $\mathcal{L}_{\text{GS}}$ 
+\end{enumerate}
+
+This allows us to use the band curriculum to control densification until very late, when we allow tuning of the Gaussians with the low-level detail captured by SSIM (L1 loss is roughly, but not exactly, equivalent to the sum of losses across all frequency bands). Then, for the last 15,000 iterations, we optimize fine detail with the typical 3DGS loss.
 
 \section{Results}
 
-\section{Comparison with previous work}
+\subsection{Image quality}
+
+We test on the highly challenging \texttt{bicycle} scene from \cite{kerbl20233d}, and re-run the original 3DGS method as a baseline with the exact same codebase used to test our new method. There are 194 total images, of which 145 are used for training and the remaining 49 for testing.
+
+We nearly match or outperform 3DGS with half as many Gaussians in quantitative metrics.
+
+\begin{table}[h]
+\centering
+\begin{tabular}{lcccc}
+\toprule
+ & Number of Gaussians (M) $\downarrow$ & PSNR $\uparrow$ & SSIM $\uparrow$ & LPIPS $\downarrow$ \\
+\midrule
+Ours, final iteration (30000)            & \textbf{4.01} & \textbf{24.27} & 0.679678 & 0.29034\\
+Kerbl et al. 2023, final iteration (30000) & 8.10          & 23.95 & \textbf{0.734} & \textbf{0.189} \\
+\bottomrule
+\end{tabular}
+\caption{Comparison of quantitative metrics, averaged across all testing images. With approximately $2\times$ fewer Gaussians, we exceed mean PSNR and narrowly lose out on SSIM. LPIPS, which is based on a learned feature extractor (AlexNet), is still better for the baseline than for us. }
+\label{tab:results}
+\end{table}
+
+We see that on pure PSNR, we beat the baseline, but on perceptual metrics, we miss out on some points. 
+
+
+\begin{figure}[H]
+    \centering
+
+    \begin{subfigure}{0.8\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{figs/ours-pyrmaid-error.png}
+        \caption{Ours}
+        \label{fig:ours-pyramid-error}
+    \end{subfigure}
+    
+    \begin{subfigure}{0.8\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{figs/3dgs-baseline-pyramid-error.png}
+        \caption{3DGS Baseline}
+        \label{fig:3dgs-pyramid-error}
+    \end{subfigure}
+
+    \caption{We achieve lower error at every level of the pyramid than the 3DGS baseline}
+    \label{fig:pyramid-error-comparison}
+\end{figure}
+
+A qualitative analysis is illuminating. We look at the error at each level of the pyramid, and see that our scene is better optimized across frequency bands -- likely due to explicit decomposition of the loss -- than the baseline.
+
+
+In validation view 2, the baseline has a large floater. Remarkably, we successfully eliminate this floater, validating a large part of our hypothesis that  supervising lower frequencies first prevents floaters, as compared in \autoref{fig:baseline_vs_val}.
+\begin{figure}[H]
+    \centering
+
+    \begin{subfigure}{\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{figs/baseline-error-floater.jpeg}
+        \caption{Baseline 3DGS with a floating artefact near the wheel}
+    \end{subfigure}
+
+    \vspace{0.5em}
+
+    \begin{subfigure}{\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{figs/val_step29999_0000.png}
+        \caption{Validation result at step 29999}
+    \end{subfigure}
+
+    \caption{The ground-truth image is on the left and rendered images on the right. Notice that we do not get a floater near the left wheel as the baseline does. However, we do lose out on some high frequency detail.}
+    \label{fig:baseline_vs_val}
+\end{figure}
+
+\subsection{Optimization behavior}
+
+\begin{figure}
+    \centering
+    \includegraphics[width=0.8\textwidth]{figs/num_gs_train.png}
+    \caption{Number of Gaussians over time. We get a smooth increase during ADC without sudden jumps, which is an indicator that our frequency decomposer is healthy.}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+
+    \begin{subfigure}{\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{figs/beta_bands.png}
+        \caption{$\beta_l(t)$ over iterations, controlled by our geometric schedule. Notice that the weights, when active, are not exactly 1 due to the normalizer being scaled by the actual average energy distribution across training views.}
+    \end{subfigure}
+
+    \vspace{0.5em}
+
+    \begin{subfigure}{\textwidth}
+        \centering
+        \includegraphics[width=\linewidth]{figs/r_raw_bands.png}
+        \caption{Raw error across bands over time.}
+    \end{subfigure}
+
+    \caption{Band-level error over time against the weight of that band. Note that bands are inactive while weights are 0. We are never able to converge error at the highest level of frequency detail, but smoothly decay across other bands. Note that the axes scales differ.}
+\end{figure}
+
+We therefore achieve high-quality results with fewer Gaussians, trading off some detail for controlled optimization.
+
+\newpage
+\appendix
+\section{Implementation of 3DGS Renderer}
+
+As part of my project, I first tried implementing the 3DGS renderer from scratch in Python, i.e., I wrote a program that, given an optimized set of Gaussians for a scene, rendered the scene from arbitrary camera view. The code for this part of my project is included as a submodule in my submission and a technical overview is given below.
+
+\subsection{Rendering Algorithm}
+\label{sec:rendering}
+
+The renderer implementation largely follows the description from Algorithm 2 of \cite{kerbl20233d}, which is reproduced in \autoref{fig:renderer-algorithm2}. The \texttt{gsplat} library, which I used for my experiments, provides a technical report \cite{ye2025gsplat} which contains further detail (in section C of its appendix) on the standard implementation, for example, the exact matrices to use for projections, which I used to help construct my code. 
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.5\textwidth]{figs/3dgs-renderer-algorithm2.png}
+    \caption{Algorithm 2 from \cite{kerbl20233d}, describing the rasterization-based approach to render Gaussians.}
+    \label{fig:renderer-algorithm2}
+\end{figure}
+
+The actual implementation requires interleaving culls with calculation steps for efficiency, which significantly impacts the structure of the final implementation, such that the actual order and complexity of the steps taken differ from Algorithm 2. Specifically, my approach takes the following steps.
+
+\textbf{Inputs}: For each Gaussian, we require its 3-D mean $\mathbf{\mu}$ in world space, its 3-D covariance $\Sigma_\text{3D}$, the spherical harmonic coefficients used to represent its view-dependent colors, and its opacity $\alpha$. We are provided the camera intrinsics, i.e., the focal lengths (in pixel units) $f_x$ and $f_y$ and the principal point $(c_x, c_y)$ of the camera; we are also provided the camera extrinsics for each of the required views, i.e., a $(4 \times 4)$ matrix of the form $\begin{bmatrix}
+\mathbf{R} & \boldsymbol{t} \\
+\hline
+\mathbf{0} & 1
+\end{bmatrix}$ describing the world-to-camera rotation and translation in homogeneous coordinates \cite{li_cs171_graphics_pipeline_notes}. Our goal is to rasterize the image to a 2-D pixel grid of dimensions $(w, h)$. 
+
+\textbf{Rasterization loop}: For every camera view (i.e., every camera extrinsic pair $\mathbf{R}, \mathbf{t}$)
+\begin{enumerate}
+    \item \textbf{Camera space projection}: Project the Gaussian means from world space to camera space as $\mathbf{\mu}_{c} = \mathbf{R}^T (\mathbf{\mu} - \mathbf{t})$.
+    \item \textbf{Viewing plane Gaussian culling}: Gaussians whose $z$-coordinates are too close to the camera (0.01) are removed
+    \item \textbf{2-D projection}: Take $\mu_x, \mu_y$ as the $x$ and $y$ components of the 3-D camera-space mean $\mu_c$. Calculate the corresponding rasterized 2-D pixel coordinates as $\mu' = (p_i, p_j)$ where $p_i = f_x (\mu_x / \mu_z) + c_x - 0.5$ and $p_j = f_y (\mu_y / \mu_z) + c_y - 0.5$. 
+    \item \textbf{2-D view frustum cull}: Remove Gaussians which are not inside the pixel grid, i.e., restricted to $x \in [x_\text{min}, x_\text{max}]$ and $y \in [y_\text{min}, y_\text{max}]$, where we calculate, using camera intrinsics and the dimensions of the rasterized image, $x_\text{min} = \frac{-c_x}{f_x}$, $x_\text{max} = \frac{w - c_x}{f_x}$, $y_\text{min} = \frac{-c_y}{f_y}$, $y_\text{max} = \frac{h - c_y}{f_y}$.
+    \item \textbf{2-D Gaussian approximation}: For efficient rasterization, 3DGS converts the 3-D Gaussian PDFs into 2-D Gaussian PDFs with a first-order Taylor approximation, such that exact confidence intervals for intersection of a Gaussian with a pixel coordinate can be calculated. The projected 2-D covariance matrix is approximated as $\Sigma' = J R \Sigma R^T J^T$, where $$J = \begin{bmatrix}
+        \frac{f_x}{\mu_z} & 0 & -\frac{f_x \mu_x}{\mu_z^2}\\
+        0 & \frac{f_y}{\mu_z} & -\frac{f_y \mu_y}{\mu_z^2}
+    \end{bmatrix}.$$
+    Note that the $R \Sigma R^T$ term is the projection of the covariance matrix to 3-D camera space and $J$ is the Jacobian of the projection from camera space to  pixel space. Importantly, after calculating this, we add $0.3$ to the diagonal, which was done by the original 3DGS codebase in \cite{kerbl20233d} but is not mentioned in the paper, as pointed out in the \texttt{gsplat} technical report.
+    \item \textbf{Confidence interval cull}: Gaussians with less than a 99\% confidence interval of intersecting the 2-D viewing plane are culled. In practice, I efficiently approximate this by checking if the view frustum lies within a radius $r$ of $\mu'$, where $r$ is the maximum of the standard deviations of the Gaussian in the $x$ and $y$ directions.
+    \item \textbf{View-dependent color calculation}: Calculate the viewing direction from the world space 3-D camera coordinate to the camera, i.e., $\hat{d} = \mu - t$ and normalize it to a unit vector. We then calculate the view-dependent color in a channel as $$\sum_{l=0}^L \sum_{m=-l}^l \text{c}_{lm}^\text{channel} Y_{lm}(\hat{d}).$$
+    where $L$ is the number of spherical harmonic degrees and $2l+1$ is the number of basis functions in that degree. $Y_{lm}$, which evaluates the spherical harmonic basis function at a given direction, is computed using code from the original 3DGS codebase \cite{kerbl20233d}, which is the only point where I refer to that codebase. $c_{lm}^\text{channel}$ is stored for each Gaussian and provided to us by the trained scene.
+    \item \textbf{2-D inverse covariance}: We analytically calculate the inverse 2-D covariance of each Gaussian using the standard form for the inverse of a $2 \times 2$ matrix. 
+    \item \textbf{Parallelized rasterization}: We now calculate the colors of each pixel using alpha-blending. This is done in a highly parallelized way on a GPU, which I implement using the Triton library for Python.
+    
+    The screen is divided into $(16 \times 16)$ tiles. We define a rasterizer kernel which is passed information for all the Gaussians in the scene and, for each pixel, calculates its color. 
+
+    Data must be carefully processed before being passed into the kernel, and my implementation ends up requiring a highly involved series of tensor operations. I provide a brief overview here, with my submitted code for this part of the renderer being annotated extensively with comments. Specifically, before we launch the kernels, we do the following. \begin{enumerate}
+            \item Expand the list of $N$ Gaussians into a list of length $M = \sum\limits_{i=1}^{N} t_i$, where $t_i$ is the number of tiles whose extent intersects the 3-stddev radius of the $i$-th 2-D Gaussian; such that each Gaussian appears once in this list for every tile it overlaps.
+            \item We prepare sort keys, following the implementation of \cite{kerbl20233d}. The 32 high bits represent the tile ID, and the low bits represent the depth of the Gaussians in 3-D space. 
+            \item Sort the Gaussians in the $M$-length list by these keys.
+            \item Prepare the `index list', i.e., a list where the $t$-th value represents the offset into the $M$-length list where the $t$-th tile's Gaussians begin.
+            \item Launch the kernel, passing in Gaussian properties (expanded up to $M$-length lists) and the index list calculated in the previous step. The kernel spawns one thread for every pixel. In each thread, we \begin{enumerate}
+                \item Calculate the 2-D pixel coordinate the thread is responsible for
+                \item Start tracking transmittance $T \leftarrow 1$ and RGB color $\textbf{c} \leftarrow \mathbf{0}$ for that pixel, which will be composited in the following steps. 
+                \item Calculate the number of Gaussians overlapping with that pixel's tile. This can be calculated as the difference between the entry in the index list for the next tile and the entry for the current tile. 
+                \item For each $i$-th overlapping Gaussian, \begin{enumerate}
+                    \item Calculate the exact probability density of the 2-D gaussian at that pixel coordinate $\mathbf{x}$ as $$G(\mathbf{x}) = \exp(-0.5 \cdot (\mathbf{x} - \mu')^T \Sigma{'^{-1}}_i (\mathbf{x} - \mu')).$$
+                    This is why we calculated the inverse covariance in a previous step. In practice, we calculated the analytically expanded version of the scalar value $x^T \Sigma' x$ to prevent redundant computation.
+                    \item Update the color of the pixel as $\mathbf{c}(\mathbf{x}) \leftarrow \mathbf{c} + \alpha_i T G(\mathbf{x}) \mathbf{c}_i$
+                    \item Update the accumulated transmittance as $T \leftarrow T \cdot (1 - \alpha_i G(\mathbf{x}))$.
+                \end{enumerate}
+            \end{enumerate}
+    \end{enumerate}
+
+\end{enumerate}
+
+To keep calculations efficient, I maintain a \texttt{mask} variable which I update with each cull, and access Gaussian attributes through a wrapper class on the scene which tracks all Gaussian primitives but only returns attribute lists whose length is equal to the currently unmasked number of Gaussians.
+
+While loading the data, we account for the fact that 3DGS stores the always-positive-definite Gaussian covariance $\Sigma$ by exploiting the symmetric matrix decomposition $\Sigma = R S S^T R^T$, where $S$ is a diagonal scaling matrix and $R$ is a rotation matrix; $S$ is stored as a $3$-D vector and $R$ is stored as a unit quaternion. 
+
+\subsection{Rendering results}
+
+To check the correctness of my implementation, I render the \textit{garden} scene from the original 3DGS paper \cite{kerbl20233d} and calculate PSNR against the ground-truth camera view for my implementation and for the source \cite{kerbl20233d} implementation.
+
+\begin{table}[H]
+    \centering
+\begin{tabular}{lcc}
+\toprule
+Filename & PSNR (ref:gt) & PSNR (ours:gt) \\
+\midrule
+DSC07956 & 23.66 & 23.42 \\
+DSC07964 & 22.56 & 22.45 \\
+DSC07972 & 27.97 & 27.72 \\
+DSC07980 & 24.70 & 24.55 \\
+DSC07988 & 19.80 & 19.77 \\
+DSC07996 & 26.34 & 26.11 \\
+DSC08004 & 29.35 & 28.87 \\
+DSC08012 & 29.15 & 28.79 \\
+DSC08020 & 27.14 & 26.98 \\
+DSC08028 & 27.25 & 27.11 \\
+DSC08036 & 27.36 & 27.05 \\
+DSC08044 & 28.88 & 28.41 \\
+DSC08052 & 27.35 & 27.05 \\
+DSC08060 & 29.67 & 29.41 \\
+DSC08068 & 30.22 & 29.81 \\
+DSC08076 & 25.76 & 25.61 \\
+DSC08084 & 27.64 & 27.33 \\
+DSC08092 & 30.81 & 30.36 \\
+DSC08100 & 28.33 & 28.24 \\
+DSC08108 & 29.68 & 29.47 \\
+DSC08116 & 29.76 & 29.51 \\
+DSC08124 & 26.19 & 26.03 \\
+DSC08132 & 27.64 & 27.47 \\
+DSC08140 & 28.98 & 28.53 \\
+\midrule
+Mean & 27.51 & 27.27 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Up to a small factor, the results are almost identical.
+
+Initially, my PSNR consistently lagged the reference implementation by about 2 dB. Qualitatively, when compared against the ground-truth images, the colors I was rendering were subtly but visibly incorrect. I was not able to find the bug myself and, after discussion with course staff, looked into the actual 3DGS implementation for differences. The bug was that in the spherical harmonic step, I flipped the calculation of the viewing direction for the view-dependent color calculation, such that I was calculating $\hat{d} = t - \mu$ instead of $\mu - t$. Even-degree spherical harmonic functions are even functions of viewing direction, so the $0$th- and $2$nd-degree spherical harmonic evaluations were correct, but the $1$st-and 3rd-degree colors were flipped.
+
+I did not use this renderer for the rest of my project since (a) It was not easy to integrate into the \texttt{gsplat} codebase due to using different conventions and (b) It was not designed with backpropagation to Gaussian parameters in mind, which, while eased automatically through using PyTorch, would have still required significant overhead in tracking variables, since 3DGS explicitly calculates gradients for many parameters rather than using \texttt{autograd}. 
 
 \printbibliography
 \end{document}
