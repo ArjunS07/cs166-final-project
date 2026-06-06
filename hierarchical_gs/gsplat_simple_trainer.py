@@ -272,30 +272,42 @@ class Config:
     use_hierarchical: bool = True
     blend_losses_start: int = 14_000
     blend_losses_end: int = 17_000
-    L: int = 5  # levels of pyramid
+    L: Optional[int] = None  # levels of pyramid
 
     # Band scheduling strategy: fixed geometric, loss-plateau adaptive, or gradient-plateau
     band_schedule: Literal["fixed", "loss_plateau", "gradient_plateau"] = "fixed"
 
     # Loss-plateau scheduler parameters (used when band_schedule="loss_plateau")
-    adaptive_ema_halflife: int = 200          # EMA half-life window W (steps)
-    adaptive_plateau_threshold: float = 0.01  # ε: max fractional change to declare plateau
-    adaptive_min_band_iters: int = 500        # T_min: minimum steps active before plateau check
-    adaptive_max_band_iters: int = 2000       # T_max: hard timeout — unlock next band regardless
+    adaptive_ema_halflife: int = 200  # EMA half-life window W (steps)
+    adaptive_plateau_threshold: float = (
+        0.01  # ε: max fractional change to declare plateau
+    )
+    adaptive_min_band_iters: int = (
+        500  # T_min: minimum steps active before plateau check
+    )
+    adaptive_max_band_iters: int = (
+        2000  # T_max: hard timeout — unlock next band regardless
+    )
     adaptive_final_band_deadline: int = 10_000  # force all bands unlocked by this step
 
     # Dynamic blend transition (replaces blend_losses_start/end for all modes)
-    blend_delay_after_all_active: int = 1000  # K: steps after all bands active before blend starts
-    blend_duration: int = 3000               # steps over which to interpolate to base loss
+    blend_delay_after_all_active: int = (
+        1000  # K: steps after all bands active before blend starts
+    )
+    blend_duration: int = 3000  # steps over which to interpolate to base loss
 
     # Gradient-plateau scheduler parameters (used when band_schedule="gradient_plateau")
-    grad_sample_interval: int = 50           # M: training steps between gradient samples
-    grad_ema_window: int = 6                 # W_s: EMA window in sample steps
-    grad_plateau_threshold: float = 0.02    # ε: relative change threshold
-    grad_min_band_iters: int = 500          # T_min: minimum training steps per band
-    grad_max_band_iters: int = 2500         # T_max: hard timeout per band (training steps)
-    grad_final_band_deadline: int = 10_000  # force all bands unlocked by this training step
-    grad_use_second_forward: bool = True    # True=second rasterize (T4-safe); False=retain_graph
+    grad_sample_interval: int = 50  # M: training steps between gradient samples
+    grad_ema_window: int = 6  # W_s: EMA window in sample steps
+    grad_plateau_threshold: float = 0.02  # ε: relative change threshold
+    grad_min_band_iters: int = 500  # T_min: minimum training steps per band
+    grad_max_band_iters: int = 2500  # T_max: hard timeout per band (training steps)
+    grad_final_band_deadline: int = (
+        10_000  # force all bands unlocked by this training step
+    )
+    grad_use_second_forward: bool = (
+        True  # True=second rasterize (T4-safe); False=retain_graph
+    )
 
     def adjust_steps(self, factor: float):
         self.eval_steps = [int(i * factor) for i in self.eval_steps]
@@ -1330,7 +1342,9 @@ class Runner:
                         "freq/adaptive_frontier", adaptive_diag["frontier"], step
                     )
                     self.writer.add_scalar(
-                        "freq/adaptive_num_unlocked", adaptive_diag["num_unlocked"], step
+                        "freq/adaptive_num_unlocked",
+                        adaptive_diag["num_unlocked"],
+                        step,
                     )
 
                     # Gradient scheduler diagnostics (always computed)
