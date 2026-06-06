@@ -966,6 +966,12 @@ class Runner:
         global_tic = time.time()
         last_val_psnr: Optional[float] = None  # for train-test PSNR gap
 
+        # Lightweight val eval: one image per tick, cycles through the valset
+        _quick_val_loader = torch.utils.data.DataLoader(
+            self.valset, batch_size=1, shuffle=False, num_workers=1
+        )
+        _quick_val_iter = iter(_quick_val_loader)
+
         pbar = tqdm.tqdm(range(init_step, max_steps))
         for step in pbar:
             iter_tic = time.time()
@@ -1308,7 +1314,7 @@ class Runner:
                         "freq/scaled_err_residual", scaled_err_residual, step
                     )
 
-                    # Fixed schedule activity (always logged for comparison)
+                    # Fixed schedule activity coefficients
                     for l_idx in range(l_max + 1):
                         self.writer.add_scalar(
                             f"freq/fixed_activity_{l_idx}",
@@ -1316,67 +1322,65 @@ class Runner:
                             step,
                         )
 
-                    # Adaptive scheduler diagnostics (always computed)
+                    # Strategy 2 — loss-plateau band scheduler
                     for l_idx in range(l_max + 1):
                         self.writer.add_scalar(
-                            f"freq/adaptive_unlocked_{l_idx}",
+                            f"loss_sched/unlocked_{l_idx}",
                             adaptive_diag[f"unlocked_{l_idx}"],
                             step,
                         )
                         self.writer.add_scalar(
-                            f"freq/adaptive_ema_{l_idx}",
+                            f"loss_sched/ema_{l_idx}",
                             adaptive_diag[f"ema_{l_idx}"],
                             step,
                         )
                         self.writer.add_scalar(
-                            f"freq/adaptive_rho_{l_idx}",
+                            f"loss_sched/rho_{l_idx}",
                             adaptive_diag[f"rho_{l_idx}"],
                             step,
                         )
                         self.writer.add_scalar(
-                            f"freq/adaptive_steps_active_{l_idx}",
+                            f"loss_sched/steps_active_{l_idx}",
                             adaptive_diag[f"steps_active_{l_idx}"],
                             step,
                         )
                     self.writer.add_scalar(
-                        "freq/adaptive_frontier", adaptive_diag["frontier"], step
+                        "loss_sched/frontier", adaptive_diag["frontier"], step
                     )
                     self.writer.add_scalar(
-                        "freq/adaptive_num_unlocked",
-                        adaptive_diag["num_unlocked"],
-                        step,
+                        "loss_sched/num_unlocked", adaptive_diag["num_unlocked"], step
                     )
 
-                    # Gradient scheduler diagnostics (always computed)
+                    # Strategy 3 — gradient-plateau band scheduler
                     for l_idx in range(l_max + 1):
                         self.writer.add_scalar(
-                            f"freq/grad_unlocked_{l_idx}",
+                            f"grad_sched/unlocked_{l_idx}",
                             grad_diag[f"unlocked_{l_idx}"],
                             step,
                         )
                         self.writer.add_scalar(
-                            f"freq/grad_ema_{l_idx}",
+                            f"grad_sched/ema_{l_idx}",
                             grad_diag[f"grad_ema_{l_idx}"],
                             step,
                         )
                         self.writer.add_scalar(
-                            f"freq/grad_rho_{l_idx}",
+                            f"grad_sched/rho_{l_idx}",
                             grad_diag[f"grad_rho_{l_idx}"],
                             step,
                         )
                         self.writer.add_scalar(
-                            f"freq/grad_steps_active_{l_idx}",
+                            f"grad_sched/steps_active_{l_idx}",
                             grad_diag[f"steps_active_{l_idx}"],
                             step,
                         )
                     self.writer.add_scalar(
-                        "freq/grad_frontier", grad_diag["frontier"], step
+                        "grad_sched/frontier", grad_diag["frontier"], step
                     )
                     self.writer.add_scalar(
-                        "freq/grad_num_unlocked", grad_diag["num_unlocked"], step
+                        "grad_sched/num_unlocked", grad_diag["num_unlocked"], step
                     )
                     self.writer.add_scalar(
-                        "freq/grad_last_sample", grad_diag["last_grad_sample"], step
+                        "grad_sched/last_sample", grad_diag["last_grad_sample"], step
                     )
                     self.writer.add_scalar(
                         "train/all_bands_active_step",
@@ -1399,6 +1403,37 @@ class Runner:
                     canvas = canvas.reshape(-1, *canvas.shape[2:])
                     self.writer.add_image("train/render", canvas, step)
                 self.writer.flush()
+
+            # Lightweight val PSNR/SSIM — one image per tick, no disk writes
+            if world_rank == 0 and step % 50 == 0:
+                try:
+                    _vd = next(_quick_val_iter)
+                except StopIteration:
+                    _quick_val_iter = iter(_quick_val_loader)
+                    _vd = next(_quick_val_iter)
+                with torch.no_grad():
+                    _vc, _, _ = self.rasterize_splats(
+                        camtoworlds=_vd["camtoworld"].to(device),
+                        Ks=_vd["K"].to(device),
+                        width=_vd["image"].shape[2],
+                        height=_vd["image"].shape[1],
+                        sh_degree=cfg.sh_degree,
+                        near_plane=cfg.near_plane,
+                        far_plane=cfg.far_plane,
+                        masks=_vd["mask"].to(device) if "mask" in _vd else None,
+                        frame_idcs=None,
+                        camera_idcs=_vd["camera_idx"].to(device),
+                        exposure=_vd["exposure"].to(device) if "exposure" in _vd else None,
+                    )
+                    _vp = _vd["image"].to(device) / 255.0
+                    _vc = torch.clamp(_vc, 0.0, 1.0)
+                    _vp_t = _vp.permute(0, 3, 1, 2)
+                    _vc_t = _vc.permute(0, 3, 1, 2)
+                    _quick_psnr = self.psnr(_vc_t, _vp_t).item()
+                    _quick_ssim = self.ssim(_vc_t, _vp_t).item()
+                self.writer.add_scalar("val/psnr", _quick_psnr, step)
+                self.writer.add_scalar("val/ssim", _quick_ssim, step)
+                last_val_psnr = _quick_psnr
 
             # save checkpoint before updating the model
             if step in [i - 1 for i in cfg.save_steps] or step == max_steps - 1:
