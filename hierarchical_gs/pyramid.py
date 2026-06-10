@@ -37,11 +37,11 @@ def build_pyramid_fullres(
         C, 1, kernel_dim, kernel_dim
     )
     G_pyramid = [img]
+    x = img
     for level in range(l_max + 1):
         dilation = 2**level
         pad = 2 * dilation
-        # (k-1)*d/2 = 4d/2 = 2d
-        x = F.pad(img, (pad, pad, pad, pad), mode="reflect")
+        x = F.pad(x, (pad, pad, pad, pad), mode="reflect")  # previous level, not img
         x = F.conv2d(x, kernel, dilation=dilation, groups=C, padding=0)
         G_pyramid.append(x)
 
@@ -149,7 +149,9 @@ class AdaptiveBandScheduler:
         if steps_active >= self.max_band_iters:
             return True  # hard timeout
         rho = self._rho(l)
-        return (rho == rho) and abs(rho) < self.plateau_threshold  # rho==rho is nan-safe
+        return (rho == rho) and abs(
+            rho
+        ) < self.plateau_threshold  # rho==rho is nan-safe
 
     def step(
         self, t: int, band_losses_raw: list[float]
@@ -223,7 +225,9 @@ class AdaptiveBandScheduler:
                 else 0
             )
         frontier = self._frontier()
-        diag["frontier"] = float(frontier) if frontier is not None else float(self.L - 1)
+        diag["frontier"] = (
+            float(frontier) if frontier is not None else float(self.L - 1)
+        )
         diag["num_unlocked"] = float(sum(self.unlocked))
 
         return torch.tensor(activity_coeffs, dtype=torch.float32), 1.0, diag
@@ -314,7 +318,9 @@ class GradientBandScheduler:
                 if self.ema[l] is None:
                     self.ema[l] = grad_sample
                 else:
-                    self.ema[l] = (1.0 - self.alpha) * self.ema[l] + self.alpha * grad_sample
+                    self.ema[l] = (1.0 - self.alpha) * self.ema[
+                        l
+                    ] + self.alpha * grad_sample
                 self.buffer[l].append(self.ema[l])
 
         if t >= self.final_deadline:
@@ -341,7 +347,9 @@ class GradientBandScheduler:
         diag: dict[str, float] = {}
         for l in range(self.L):
             diag[f"unlocked_{l}"] = float(self.unlocked[l])
-            diag[f"grad_ema_{l}"] = self.ema[l] if self.ema[l] is not None else float("nan")
+            diag[f"grad_ema_{l}"] = (
+                self.ema[l] if self.ema[l] is not None else float("nan")
+            )
             diag[f"grad_rho_{l}"] = self._rho(l)
             diag[f"steps_active_{l}"] = float(
                 (t - self.unlock_step[l])
@@ -349,7 +357,9 @@ class GradientBandScheduler:
                 else 0
             )
         frontier = self._frontier()
-        diag["frontier"] = float(frontier) if frontier is not None else float(self.L - 1)
+        diag["frontier"] = (
+            float(frontier) if frontier is not None else float(self.L - 1)
+        )
         diag["num_unlocked"] = float(sum(self.unlocked))
         diag["last_grad_sample"] = self._last_grad_sample
 
