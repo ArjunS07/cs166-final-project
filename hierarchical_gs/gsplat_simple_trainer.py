@@ -83,10 +83,8 @@ from hierarchical_gs.datasets.traj import (
     generate_spiral_path,
 )
 from hierarchical_gs.pyramid import (
-    AdaptiveBandScheduler,
     DensificationCalibrator,
     ResolvedBandScheduler,
-    GradientBandScheduler,
     band_activity_coefficient,
     build_pyramid_fullres,
     calc_l_max,
@@ -296,16 +294,12 @@ class Config:
 
     # MARK: Hierarchical frequency flags
     use_hierarchical: bool = True
-    blend_losses_start: int = 14_000
-    blend_losses_end: int = 17_000
     L: Optional[int] = None  # levels of pyramid
 
-    # Band scheduling strategy: fixed geometric, loss-plateau adaptive, gradient-plateau,
-    # or resolved (open the next band once the finest open band's error is small
-    # relative to that band's natural energy in the training images)
-    band_schedule: Literal["fixed", "loss_plateau", "gradient_plateau", "resolved"] = (
-        "resolved"
-    )
+    # Band schedule: "resolved" opens the next band once the finest open band's error
+    # is small relative to that band's natural energy in the training images; "fixed"
+    # is the hand-tuned geometric schedule (kept as the ablation baseline).
+    band_schedule: Literal["fixed", "resolved"] = "resolved"
 
     # Resolved scheduler parameters (used when band_schedule="resolved")
     # rho: open the next band once EMA(frontier error) / natural energy < rho
@@ -337,37 +331,11 @@ class Config:
     flicker_num_keyframes: int = 4  # final flicker metric: consecutive train cameras
     git_commit: Optional[str] = None  # filled in at train start
 
-    # Loss-plateau scheduler parameters (used when band_schedule="loss_plateau")
-    adaptive_ema_halflife: int = 200  # EMA half-life window W (steps)
-    adaptive_plateau_threshold: float = (
-        0.01  # ε: max fractional change to declare plateau
-    )
-    adaptive_min_band_iters: int = (
-        500  # T_min: minimum steps active before plateau check
-    )
-    adaptive_max_band_iters: int = (
-        2000  # T_max: hard timeout — unlock next band regardless
-    )
-    adaptive_final_band_deadline: int = 10_000  # force all bands unlocked by this step
-
-    # Dynamic blend transition (replaces blend_losses_start/end for all modes)
+    # Blend back to the base loss once every band is active
     blend_delay_after_all_active: int = (
         1000  # K: steps after all bands active before blend starts
     )
     blend_duration: int = 3000  # steps over which to interpolate to base loss
-
-    # Gradient-plateau scheduler parameters (used when band_schedule="gradient_plateau")
-    grad_sample_interval: int = 50  # M: training steps between gradient samples
-    grad_ema_window: int = 6  # W_s: EMA window in sample steps
-    grad_plateau_threshold: float = 0.02  # ε: relative change threshold
-    grad_min_band_iters: int = 500  # T_min: minimum training steps per band
-    grad_max_band_iters: int = 2500  # T_max: hard timeout per band (training steps)
-    grad_final_band_deadline: int = (
-        10_000  # force all bands unlocked by this training step
-    )
-    grad_use_second_forward: bool = (
-        True  # True=second rasterize (T4-safe); False=retain_graph
-    )
 
     def adjust_steps(self, factor: float):
         self.eval_steps = [int(i * factor) for i in self.eval_steps]
@@ -992,22 +960,6 @@ class Runner:
             print(f"band_normalizers: {band_normalizers.tolist()}")
             print(f"residual_normalizer: {residual_normalizer.item():.4f}")
 
-            adaptive_scheduler = AdaptiveBandScheduler(
-                L=l_max + 1,
-                ema_halflife=cfg.adaptive_ema_halflife,
-                plateau_threshold=cfg.adaptive_plateau_threshold,
-                min_band_iters=cfg.adaptive_min_band_iters,
-                max_band_iters=cfg.adaptive_max_band_iters,
-                final_deadline=cfg.adaptive_final_band_deadline,
-            )
-            grad_scheduler = GradientBandScheduler(
-                L=l_max + 1,
-                ema_window=cfg.grad_ema_window,
-                plateau_threshold=cfg.grad_plateau_threshold,
-                min_band_iters=cfg.grad_min_band_iters,
-                max_band_iters=cfg.grad_max_band_iters,
-                final_deadline=cfg.grad_final_band_deadline,
-            )
             resolved_scheduler = ResolvedBandScheduler(
                 natural_energy=natural_band_energy,
                 rho=cfg.resolved_rho,
@@ -1176,60 +1128,6 @@ class Runner:
                     t=step, L=l_max + 1
                 )
 
-                # Gradient sampling for gradient_plateau mode (before the pyramid block so we
-                # can use retain_graph=True against the already-computed colors tensor).
-                grad_sample_for_step: float | None = None
-                if (
-                    cfg.band_schedule == "gradient_plateau"
-                    and cfg.use_hierarchical
-                    and alpha < 1.0
-                    and step % cfg.grad_sample_interval == 0
-                ):
-                    _frontier_l = grad_scheduler._frontier()
-                    if _frontier_l is not None and not all(grad_scheduler.unlocked):
-                        if not cfg.grad_use_second_forward:
-                            # retain_graph path: reuse the already-computed colors tensor.
-                            # info["means2d"].retain_grad() was already called by step_pre_backward.
-                            _gt_s = pixels.permute(0, 3, 1, 2).contiguous().detach()
-                            _ren_s = colors.permute(0, 3, 1, 2).contiguous()
-                            _err_s, _ = build_pyramid_fullres(_gt_s - _ren_s, l_max)
-                            _band_loss_s = torch.abs(_err_s[_frontier_l]).mean()
-                            (_grad_m2d,) = torch.autograd.grad(
-                                _band_loss_s, info["means2d"], retain_graph=True
-                            )
-                            grad_sample_for_step = mean_visible_grad_norm(
-                                _grad_m2d, info
-                            )
-                        else:
-                            # Second-forward path: fresh rasterization, no retained graph.
-                            _renders2, _, _info2 = self.rasterize_splats(
-                                camtoworlds=camtoworlds,
-                                Ks=Ks,
-                                width=width,
-                                height=height,
-                                sh_degree=sh_degree_to_use,
-                                near_plane=cfg.near_plane,
-                                far_plane=cfg.far_plane,
-                                image_ids=image_ids,
-                                render_mode="RGB",
-                                masks=masks,
-                                frame_idcs=image_ids,
-                                camera_idcs=data["camera_idx"].to(device),
-                                exposure=exposure,
-                            )
-                            _gt_s2 = pixels.permute(0, 3, 1, 2).contiguous().detach()
-                            _ren_s2 = (
-                                _renders2[..., 0:3].permute(0, 3, 1, 2).contiguous()
-                            )
-                            _err_s2, _ = build_pyramid_fullres(_gt_s2 - _ren_s2, l_max)
-                            _band_loss_s2 = torch.abs(_err_s2[_frontier_l]).mean()
-                            (_grad_m2d2,) = torch.autograd.grad(
-                                _band_loss_s2, _info2["means2d"]
-                            )
-                            grad_sample_for_step = mean_visible_grad_norm(
-                                _grad_m2d2, _info2
-                            )
-
                 # After blend_duration the pyramid doesn't affect the loss; run without grad.
                 _pyramid_no_grad = alpha >= 1.0
                 with torch.no_grad() if _pyramid_no_grad else contextlib.nullcontext():
@@ -1243,25 +1141,14 @@ class Runner:
                         err_bands, err_residual
                     )
 
-                    # Update both schedulers every step (diagnostics always available)
-                    adaptive_act_coeffs, _, adaptive_diag = adaptive_scheduler.step(
-                        step, raw_band_errors
-                    )
-                    grad_act_coeffs, _, grad_diag = grad_scheduler.step(
-                        step, grad_sample_for_step
-                    )
+                    # The resolved scheduler runs in every mode so its per-band
+                    # ratios are always logged
                     resolved_act_coeffs, resolved_diag = resolved_scheduler.step(
                         step, raw_band_errors
                     )
 
                     # Select which schedule drives the loss
-                    if cfg.band_schedule == "gradient_plateau":
-                        band_activity_coeffs = grad_act_coeffs.to(err_bands)
-                        residual_activity_coeff = 1.0
-                    elif cfg.band_schedule == "loss_plateau":
-                        band_activity_coeffs = adaptive_act_coeffs.to(err_bands)
-                        residual_activity_coeff = 1.0
-                    elif cfg.band_schedule == "resolved":
+                    if cfg.band_schedule == "resolved":
                         band_activity_coeffs = resolved_act_coeffs.to(err_bands)
                         residual_activity_coeff = 1.0
                     else:  # "fixed"
@@ -1466,70 +1353,6 @@ class Runner:
                                 step,
                             )
 
-                        # Strategy 2 — loss-plateau band scheduler
-                        for l_idx in range(l_max + 1):
-                            self.writer.add_scalar(
-                                f"loss_sched/unlocked_{l_idx}",
-                                adaptive_diag[f"unlocked_{l_idx}"],
-                                step,
-                            )
-                            self.writer.add_scalar(
-                                f"loss_sched/ema_{l_idx}",
-                                adaptive_diag[f"ema_{l_idx}"],
-                                step,
-                            )
-                            self.writer.add_scalar(
-                                f"loss_sched/rho_{l_idx}",
-                                adaptive_diag[f"rho_{l_idx}"],
-                                step,
-                            )
-                            self.writer.add_scalar(
-                                f"loss_sched/steps_active_{l_idx}",
-                                adaptive_diag[f"steps_active_{l_idx}"],
-                                step,
-                            )
-                        self.writer.add_scalar(
-                            "loss_sched/frontier", adaptive_diag["frontier"], step
-                        )
-                        self.writer.add_scalar(
-                            "loss_sched/num_unlocked",
-                            adaptive_diag["num_unlocked"],
-                            step,
-                        )
-
-                        # Strategy 3 — gradient-plateau band scheduler
-                        for l_idx in range(l_max + 1):
-                            self.writer.add_scalar(
-                                f"grad_sched/unlocked_{l_idx}",
-                                grad_diag[f"unlocked_{l_idx}"],
-                                step,
-                            )
-                            self.writer.add_scalar(
-                                f"grad_sched/ema_{l_idx}",
-                                grad_diag[f"grad_ema_{l_idx}"],
-                                step,
-                            )
-                            self.writer.add_scalar(
-                                f"grad_sched/rho_{l_idx}",
-                                grad_diag[f"grad_rho_{l_idx}"],
-                                step,
-                            )
-                            self.writer.add_scalar(
-                                f"grad_sched/steps_active_{l_idx}",
-                                grad_diag[f"steps_active_{l_idx}"],
-                                step,
-                            )
-                        self.writer.add_scalar(
-                            "grad_sched/frontier", grad_diag["frontier"], step
-                        )
-                        self.writer.add_scalar(
-                            "grad_sched/num_unlocked", grad_diag["num_unlocked"], step
-                        )
-                        self.writer.add_scalar(
-                            "grad_sched/last_sample",
-                            grad_diag["last_grad_sample"],
-                            step,
-                        )
                         # Densification calibration
                         self.writer.add_scalar("calib/scale", calibrator.scale, step)
                         self.writer.add_scalar(
@@ -1538,7 +1361,7 @@ class Runner:
                         self.writer.add_scalar("calib/grad_base", calib_grad_base, step)
                         self.writer.add_scalar("calib/grad_band", calib_grad_band, step)
 
-                        # Strategy 4 — resolved band scheduler
+                        # Resolved band scheduler
                         for key, val in resolved_diag.items():
                             self.writer.add_scalar(f"resolved_sched/{key}", val, step)
                         self.writer.add_scalar(
