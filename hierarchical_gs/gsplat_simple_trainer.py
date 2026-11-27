@@ -87,6 +87,20 @@ GsplatRenderTabState = (
 GsplatViewer = None
 
 
+def mean_visible_grad_norm(grad_means2d: Tensor, info: Dict) -> float:
+    """Mean screen-space gradient norm over Gaussians visible in this render.
+
+    Averaging over all Gaussians would include off-screen ones (zero gradient),
+    so the value would shrink as densification adds Gaussians even when the
+    per-Gaussian signal is unchanged.
+    """
+    norms = grad_means2d.norm(dim=-1)  # [..., C, N] (or [nnz] when packed)
+    visible = (info["radii"] > 0).all(-1)  # same shape as norms
+    if not visible.any():
+        return 0.0
+    return norms[visible].mean().item()
+
+
 @dataclass
 class Config:
     # Disable viewer
@@ -1129,7 +1143,7 @@ class Runner:
                         (_grad_m2d,) = torch.autograd.grad(
                             _band_loss_s, info["means2d"], retain_graph=True
                         )
-                        grad_sample_for_step = _grad_m2d.norm(dim=-1).mean().item()
+                        grad_sample_for_step = mean_visible_grad_norm(_grad_m2d, info)
                     else:
                         # Second-forward path: fresh rasterization, no retained graph.
                         _renders2, _, _info2 = self.rasterize_splats(
@@ -1154,7 +1168,9 @@ class Runner:
                         (_grad_m2d2,) = torch.autograd.grad(
                             _band_loss_s2, _info2["means2d"]
                         )
-                        grad_sample_for_step = _grad_m2d2.norm(dim=-1).mean().item()
+                        grad_sample_for_step = mean_visible_grad_norm(
+                            _grad_m2d2, _info2
+                        )
 
             # After blend_duration the pyramid doesn't affect the loss; run without grad.
             _pyramid_no_grad = alpha >= 1.0
