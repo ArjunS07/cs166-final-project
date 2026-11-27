@@ -309,6 +309,27 @@ def run_statuses(paths: list) -> dict:
     return {p: _status(pathlib.Path("/results") / p) for p in paths}
 
 
+@app.function(image=light_image, timeout=24 * 3600)
+def run_sweep(name: str, gpu: str, todo: list, commit: str) -> list:
+    """Launch a sweep's runs from Modal and wait for them.
+
+    Running the orchestration here (not on the laptop) means a detached sweep keeps
+    every run alive after the local terminal closes; Modal only keeps the last
+    function a detached local entrypoint started, which is this one.
+    """
+    fn = train.with_options(gpu=gpu)
+    calls = [(r, fn.spawn(r[0], r[1], name, r[2], 0, commit, gpu)) for r in todo]
+    results = []
+    for (scene, run_name, _), call in calls:
+        try:
+            results.append(call.get())
+        except Exception as e:
+            results.append({"run": f"{name}/{scene}/{run_name}", "status": "failed",
+                            "error": str(e)[:500]})
+        print(results[-1])
+    return results
+
+
 # --------------------------------------------------------------------------------------
 # Local entrypoints
 # --------------------------------------------------------------------------------------
@@ -370,7 +391,9 @@ def expand_sweep(spec: dict) -> list:
 
 
 @app.local_entrypoint()
-def sweep(file: str, yes: bool = False, allow_dirty: bool = False):
+def sweep(
+    file: str, yes: bool = False, allow_dirty: bool = False, retry_running: bool = False
+):
     """Launch every not-yet-complete run in a sweep file (TOML). Dry run unless --yes."""
     if tomllib is None:
         raise SystemExit("sweep needs Python 3.11+ (tomllib) for the local Modal CLI")
@@ -382,10 +405,14 @@ def sweep(file: str, yes: bool = False, allow_dirty: bool = False):
     runs = expand_sweep(spec)
 
     statuses = run_statuses.remote([f"{name}/{s}/{r}" for s, r, _ in runs])
-    todo = [r for r in runs if statuses[f"{name}/{r[0]}/{r[1]}"] != "complete"]
+    # Skip complete runs, and (unless --retry-running) runs still marked running:
+    # relaunching a live run would move its output aside. A run that died mid-way
+    # stays "running" forever; --retry-running relaunches those.
+    skip = {"complete"} if retry_running else {"complete", "running"}
+    todo = [r for r in runs if statuses[f"{name}/{r[0]}/{r[1]}"] not in skip]
     rate = GPU_RATE.get(gpu, 0.0)
     print(
-        f"Sweep '{name}': {len(runs)} runs, {len(runs) - len(todo)} already complete."
+        f"Sweep '{name}': {len(runs)} runs, {len(runs) - len(todo)} complete or running."
     )
     for scene, run_name, args in runs:
         st = statuses[f"{name}/{scene}/{run_name}"] or "new"
@@ -400,17 +427,15 @@ def sweep(file: str, yes: bool = False, allow_dirty: bool = False):
         print("Dry run. Re-run with --yes to launch.")
         return
     commit = _local_commit(allow_dirty)
-    fn = train.with_options(gpu=gpu)
-    calls = [(r, fn.spawn(r[0], r[1], name, r[2], 0, commit, gpu)) for r in todo]
-    print(f"Launched {len(calls)} runs (commit {commit[:12]}). Waiting...")
-    failed = 0
-    for (scene, run_name, _), call in calls:
-        try:
-            print("  done:", call.get())
-        except Exception as e:
-            failed += 1
-            print(f"  FAILED {scene}/{run_name}: {e}")
-    print(f"Finished: {len(calls) - failed} ok, {failed} failed.")
+    print(
+        f"Launching {len(todo)} runs from Modal (commit {commit[:12]}). With "
+        "--detach you can close this terminal; check progress by re-running the dry run."
+    )
+    results = run_sweep.remote(name, gpu, todo, commit)
+    failed = [r for r in results if r.get("status") == "failed"]
+    for r in results:
+        print("  ", r)
+    print(f"Finished: {len(results) - len(failed)} ok, {len(failed)} failed.")
 
 
 @app.local_entrypoint()

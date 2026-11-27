@@ -1,0 +1,16 @@
+# Room: first indoor scene. Goal: better quality at fewer Gaussians, i.e. beat
+# vanilla's quality-vs-Gaussian-count curve. Vanilla at default threshold is in
+# sweeps/baseline.toml (baseline/room/vanilla_s0); here vanilla at two raised
+# thresholds traces its curve, plus our two best variants from E2 on bicycle.
+name = "room"
+gpu = "L4"
+expected_hours_per_run = 1.2
+scenes = ["room"]
+seeds = [0]
+args = ["--save-steps", "7000", "15000", "30000"]
+
+[variants]
+vanilla_tau25 = ["--no-use-hierarchical", "--strategy.grow-grad2d", "0.00025"]
+vanilla_tau30 = ["--no-use-hierarchical", "--strategy.grow-grad2d", "0.0003"]
+fast = ["--resolved-max-band-iters", "1000"]
+fast_nocalib = ["--resolved-max-band-iters", "1000", "--no-calibrate-densification"]

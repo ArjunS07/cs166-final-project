@@ -4,8 +4,8 @@
 # later plot. Completed runs are never re-run or overwritten.
 name = "baseline"
 gpu = "L4"
-expected_hours_per_run = 1.0
-scenes = ["bicycle"]
+expected_hours_per_run = 1.2
+scenes = ["bicycle", "room"]  # room: factor 2 (indoor protocol)
 seeds = [0]
 # Checkpoints every 1k steps through densification (0-15k), then 20k/25k/30k:
 # for tracing floaters back to their birth. Must match sweeps/pilot.toml.
