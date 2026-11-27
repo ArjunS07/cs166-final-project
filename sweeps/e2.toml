@@ -1,0 +1,12 @@
+# E2: diagnose the pilot (docs/experiments.md). Same settings as E0/E1.
+name = "e2"
+gpu = "L4"
+expected_hours_per_run = 1.0
+scenes = ["bicycle"]
+seeds = [0]
+args = ["--save-steps", "1000", "2000", "3000", "4000", "5000", "6000", "7000", "8000", "9000", "10000", "11000", "12000", "13000", "14000", "15000", "20000", "25000", "30000"]
+
+[variants]
+nocalib = ["--no-calibrate-densification"]
+fast = ["--resolved-max-band-iters", "1000"]
+fast_nocalib = ["--resolved-max-band-iters", "1000", "--no-calibrate-densification"]
