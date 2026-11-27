@@ -79,6 +79,12 @@ train_image = (
             "TORCH_CUDA_ARCH_LIST": "8.0;8.6;8.9;9.0",  # gsplat
             "CUDA_ARCHITECTURES": "80;86;89;90",  # fused-ssim
             "MAX_JOBS": "16",
+            # Modal's add_python Python was built with clang, so its build settings
+            # default to clang++, which this image doesn't have. Use gcc/g++ (what
+            # PyTorch itself is built with) for the CUDA extensions.
+            "CC": "gcc",
+            "CXX": "g++",
+            "LDSHARED": "gcc -pthread -shared",
         }
     )
     .add_local_file(REPO / "pyproject.toml", "/build/pyproject.toml", copy=True)
