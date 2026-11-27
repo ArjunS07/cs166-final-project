@@ -364,3 +364,113 @@ class GradientBandScheduler:
         diag["last_grad_sample"] = self._last_grad_sample
 
         return torch.tensor(activity_coeffs, dtype=torch.float32), 1.0, diag
+
+
+class ResolvedBandScheduler:
+    """Opens pyramid bands coarsest-to-finest once the current finest band is resolved.
+
+    Band index convention matches build_pyramid_fullres: 0 = finest, L-1 = coarsest.
+    Band L-1 (and the residual) are open from step 0. The frontier is the finest open
+    band. The next finer band opens when, after at least `min_band_iters` steps on the
+    frontier, either
+
+      * resolved: EMA(error in frontier band) / natural_energy[frontier] < rho, where
+        natural_energy is the mean |band| of the (zero-mean) training images, i.e. the
+        model has captured most of the content that band carries; or
+      * ceiling: the frontier has been open for `max_band_iters` steps (some bands,
+        typically the finest, never resolve).
+
+    With L bands, every band is open by step (L - 1) * max_band_iters at the latest.
+    Errors and natural_energy must be in the same units (pixels in [0, 1]).
+    """
+
+    def __init__(
+        self,
+        natural_energy: torch.Tensor,
+        rho: float = 0.5,
+        min_band_iters: int = 500,
+        max_band_iters: int = 2000,
+        ema_halflife: int = 100,
+        ramp: int = 100,
+    ):
+        self.energy = [float(e) for e in natural_energy]
+        self.L = len(self.energy)
+        assert all(e > 0 for e in self.energy), "natural band energy must be positive"
+        assert 0 < min_band_iters <= max_band_iters
+        self.rho = rho
+        self.min_band_iters = min_band_iters
+        self.max_band_iters = max_band_iters
+        # True half-life: the weight of an observation halves every `ema_halflife` steps.
+        self.alpha = 1.0 - 0.5 ** (1.0 / ema_halflife)
+        self.ramp = ramp
+
+        self.frontier = self.L - 1
+        self.open_step: list[int | None] = [None] * self.L
+        self.open_step[self.L - 1] = 0
+        self.open_reason: list[str | None] = [None] * self.L
+        self.open_reason[self.L - 1] = "start"
+        self.ema: list[float | None] = [None] * self.L
+
+    @property
+    def all_open(self) -> bool:
+        return self.frontier == 0
+
+    def ratio(self, l: int) -> float:
+        """EMA error / natural energy for band l (NaN until observed)."""
+        if self.ema[l] is None:
+            return float("nan")
+        return self.ema[l] / self.energy[l]
+
+    def step(self, t: int, band_errors: list[float]) -> tuple[torch.Tensor, dict]:
+        """Update with this step's mean |error| per band; maybe open the next band.
+
+        Args:
+            t: current training step
+            band_errors: L floats, mean absolute error per band (unweighted, [0, 1] units)
+
+        Returns:
+            activity: Tensor[L] in [0, 1], smoothstep ramp after each band opens
+            diag: scalars for logging
+        """
+        assert len(band_errors) == self.L
+        # Track every band (open or not) so the logs show the full error spectrum.
+        for l, e in enumerate(band_errors):
+            if self.ema[l] is None:
+                self.ema[l] = e
+            else:
+                self.ema[l] += self.alpha * (e - self.ema[l])
+
+        if self.frontier > 0:
+            steps_on = t - self.open_step[self.frontier]
+            reason = None
+            if steps_on >= self.max_band_iters:
+                reason = "ceiling"
+            elif (
+                steps_on >= self.min_band_iters and self.ratio(self.frontier) < self.rho
+            ):
+                reason = "resolved"
+            if reason is not None:
+                self.frontier -= 1
+                self.open_step[self.frontier] = t
+                self.open_reason[self.frontier] = reason
+
+        # The starting band is fully on from step 0; later bands ramp in.
+        activity = torch.tensor(
+            [
+                0.0
+                if s is None
+                else 1.0
+                if l == self.L - 1
+                else smoothstep((t - s) / self.ramp)
+                for l, s in enumerate(self.open_step)
+            ],
+            dtype=torch.float32,
+        )
+
+        diag: dict[str, float] = {"frontier": float(self.frontier)}
+        for l in range(self.L):
+            diag[f"ratio_{l}"] = self.ratio(l)
+            diag[f"ema_err_{l}"] = self.ema[l]
+            diag[f"open_{l}"] = float(self.open_step[l] is not None)
+            diag[f"opened_by_ceiling_{l}"] = float(self.open_reason[l] == "ceiling")
+        return activity, diag

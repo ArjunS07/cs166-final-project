@@ -74,6 +74,7 @@ from hierarchical_gs.datasets.traj import (
 )
 from hierarchical_gs.pyramid import (
     AdaptiveBandScheduler,
+    ResolvedBandScheduler,
     GradientBandScheduler,
     band_activity_coefficient,
     build_pyramid_fullres,
@@ -288,8 +289,21 @@ class Config:
     blend_losses_end: int = 17_000
     L: Optional[int] = None  # levels of pyramid
 
-    # Band scheduling strategy: fixed geometric, loss-plateau adaptive, or gradient-plateau
-    band_schedule: Literal["fixed", "loss_plateau", "gradient_plateau"] = "fixed"
+    # Band scheduling strategy: fixed geometric, loss-plateau adaptive, gradient-plateau,
+    # or resolved (open the next band once the finest open band's error is small
+    # relative to that band's natural energy in the training images)
+    band_schedule: Literal["fixed", "loss_plateau", "gradient_plateau", "resolved"] = (
+        "fixed"
+    )
+
+    # Resolved scheduler parameters (used when band_schedule="resolved")
+    # rho: open the next band once EMA(frontier error) / natural energy < rho
+    resolved_rho: float = 0.5
+    resolved_min_band_iters: int = (
+        500  # minimum steps before a band can count as resolved
+    )
+    resolved_max_band_iters: int = 2000  # ceiling: open the next band regardless
+    resolved_ema_halflife: int = 100  # true half-life of the per-band error EMA (steps)
 
     # Loss-plateau scheduler parameters (used when band_schedule="loss_plateau")
     adaptive_ema_halflife: int = 200  # EMA half-life window W (steps)
@@ -948,6 +962,11 @@ class Runner:
             all_mean_bands = torch.stack(all_mean_bands)  # N, L
             all_mean_residuals = torch.stack(all_mean_residuals)  # N
 
+            # Natural energy (mean |band|) of the training images, in [0, 1] pixel
+            # units to match the error image (dataset images are 0-255).
+            natural_band_energy = all_mean_bands.mean(dim=0) / 255.0  # L
+            print(f"natural_band_energy: {natural_band_energy.tolist()}")
+
             band_normalizers = 1.0 / (all_mean_bands.mean(dim=0) + 1e-6)  # L
             residual_normalizer = 1.0 / (all_mean_residuals.mean(dim=0) + 1e-6)
             # Normalize final weights to sum to L + 1
@@ -981,6 +1000,13 @@ class Runner:
                 min_band_iters=cfg.grad_min_band_iters,
                 max_band_iters=cfg.grad_max_band_iters,
                 final_deadline=cfg.grad_final_band_deadline,
+            )
+            resolved_scheduler = ResolvedBandScheduler(
+                natural_energy=natural_band_energy,
+                rho=cfg.resolved_rho,
+                min_band_iters=cfg.resolved_min_band_iters,
+                max_band_iters=cfg.resolved_max_band_iters,
+                ema_halflife=cfg.resolved_ema_halflife,
             )
             all_bands_active_step: int | None = None
             _prev_driving_coeffs = torch.zeros(l_max + 1)
@@ -1194,10 +1220,10 @@ class Runner:
                     ren = colors.permute(0, 3, 1, 2).contiguous()
                     err_bands, err_residual = build_pyramid_fullres(gt - ren, l_max)
 
-                    # Raw per-band errors for adaptive scheduler (.item() detaches from graph)
-                    raw_band_errors = [
-                        torch.abs(err_bands[l]).mean().item() for l in range(l_max + 1)
-                    ]
+                    # Raw per-band errors for the schedulers (one GPU sync, detached)
+                    raw_band_errors = (
+                        err_bands.detach().abs().mean(dim=(1, 2, 3, 4)).tolist()
+                    )
                     raw_residual_error = torch.abs(err_residual).mean().item()
 
                     # Update both schedulers every step (diagnostics always available)
@@ -1207,6 +1233,9 @@ class Runner:
                     grad_act_coeffs, _, grad_diag = grad_scheduler.step(
                         step, grad_sample_for_step
                     )
+                    resolved_act_coeffs, resolved_diag = resolved_scheduler.step(
+                        step, raw_band_errors
+                    )
 
                     # Select which schedule drives the loss
                     if cfg.band_schedule == "gradient_plateau":
@@ -1214,6 +1243,9 @@ class Runner:
                         residual_activity_coeff = 1.0
                     elif cfg.band_schedule == "loss_plateau":
                         band_activity_coeffs = adaptive_act_coeffs.to(err_bands)
+                        residual_activity_coeff = 1.0
+                    elif cfg.band_schedule == "resolved":
+                        band_activity_coeffs = resolved_act_coeffs.to(err_bands)
                         residual_activity_coeff = 1.0
                     else:  # "fixed"
                         band_activity_coeffs = fixed_act_coeffs.to(err_bands)
@@ -1426,6 +1458,9 @@ class Runner:
                             grad_diag["last_grad_sample"],
                             step,
                         )
+                        # Strategy 4 — resolved band scheduler
+                        for key, val in resolved_diag.items():
+                            self.writer.add_scalar(f"resolved_sched/{key}", val, step)
                         self.writer.add_scalar(
                             "train/all_bands_active_step",
                             float(all_bands_active_step)
