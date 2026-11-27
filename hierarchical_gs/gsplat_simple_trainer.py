@@ -293,7 +293,7 @@ class Config:
     # or resolved (open the next band once the finest open band's error is small
     # relative to that band's natural energy in the training images)
     band_schedule: Literal["fixed", "loss_plateau", "gradient_plateau", "resolved"] = (
-        "fixed"
+        "resolved"
     )
 
     # Resolved scheduler parameters (used when band_schedule="resolved")
