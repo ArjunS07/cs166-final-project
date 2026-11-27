@@ -7,8 +7,9 @@ gpu = "L4"
 expected_hours_per_run = 1.0
 scenes = ["bicycle"]
 seeds = [0]
-# Extra checkpoints during densification, for tracing floaters back to their birth
-args = ["--save-steps", "3000", "7000", "15000", "30000"]
+# Checkpoints every 1k steps through densification (0-15k), then 20k/25k/30k:
+# for tracing floaters back to their birth. Must match sweeps/pilot.toml.
+args = ["--save-steps", "1000", "2000", "3000", "4000", "5000", "6000", "7000", "8000", "9000", "10000", "11000", "12000", "13000", "14000", "15000", "20000", "25000", "30000"]
 
 [variants]
 vanilla = ["--no-use-hierarchical"]

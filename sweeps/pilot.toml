@@ -1,0 +1,13 @@
+# E1 PILOT (docs/experiments.md): our method's flagship run. Identical to the
+# reference baseline (sweeps/baseline.toml) except that the band loss is on, with
+# the default resolved schedule and calibrated densification.
+name = "pilot"
+gpu = "L4"
+expected_hours_per_run = 1.2
+scenes = ["bicycle"]
+seeds = [0]
+# Same checkpoint schedule as the baseline
+args = ["--save-steps", "1000", "2000", "3000", "4000", "5000", "6000", "7000", "8000", "9000", "10000", "11000", "12000", "13000", "14000", "15000", "20000", "25000", "30000"]
+
+[variants]
+ours = []  # defaults: resolved schedule (rho=0.5) + calibrated densification
