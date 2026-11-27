@@ -1,0 +1,14 @@
+# REFERENCE BASELINE: vanilla 3DGS under the standard protocol (factor 4 outdoor,
+# every 8th image held out, 30k steps, gsplat pinned in pyproject.toml).
+# Its results at baseline/<scene>/vanilla_s0 are the fixed reference for every
+# later plot. Completed runs are never re-run or overwritten.
+name = "baseline"
+gpu = "L4"
+expected_hours_per_run = 1.0
+scenes = ["bicycle"]
+seeds = [0]
+# Extra checkpoints during densification, for tracing floaters back to their birth
+args = ["--save-steps", "3000", "7000", "15000", "30000"]
+
+[variants]
+vanilla = ["--no-use-hierarchical"]

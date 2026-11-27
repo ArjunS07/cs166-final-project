@@ -1,0 +1,13 @@
+# Sanity check: both code paths end to end in ~10 minutes each.
+# Checks the image, data paths, band loss, calibration, diagnostics and eval.
+name = "sanity"
+gpu = "L4"
+expected_hours_per_run = 0.2
+scenes = ["bicycle"]
+seeds = [0]
+args = ["--max-steps", "2000", "--eval-steps", "2000", "--save-steps", "2000",
+        "--disable-video"]
+
+[variants]
+vanilla = ["--no-use-hierarchical"]
+ours = []  # defaults: resolved schedule + calibrated densification
