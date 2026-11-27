@@ -329,6 +329,9 @@ class Config:
     snapshot_late_steps: List[int] = field(default_factory=lambda: [20_000, 25_000])
     snapshot_downscale: int = 2  # snapshot images saved at 1/this resolution
     track_gaussians: bool = True  # per-Gaussian birth step / band / kind / position
+    # Work around gsplat 1.5.3 never resetting opacity (see InstrumentedDefaultStrategy).
+    # False reproduces gsplat 1.5.3 behaviour.
+    fix_opacity_reset: bool = True
     cohort_size: int = 1000  # width of a birth cohort, in steps
     flicker_frames_per_segment: int = 30  # final flicker metric: frames per segment
     flicker_num_keyframes: int = 4  # final flicker metric: consecutive train cameras
@@ -630,6 +633,7 @@ class Runner:
                 self.cfg.strategy,
                 cohort_size=cfg.cohort_size,
                 track=cfg.track_gaussians,
+                fix_opacity_reset=cfg.fix_opacity_reset,
             )
             self.strategy.initialize_tracking(self.strategy_state, self.splats)
         else:

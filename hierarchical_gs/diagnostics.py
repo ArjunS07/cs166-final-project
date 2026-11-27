@@ -21,6 +21,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from gsplat.strategy import DefaultStrategy
+from gsplat.strategy.ops import reset_opa
 
 from hierarchical_gs.pyramid import build_pyramid_fullres
 
@@ -418,6 +419,12 @@ class InstrumentedDefaultStrategy(DefaultStrategy):
     """
 
     track: bool = True
+    # gsplat 1.5.3 checks `step % self.reset_every == 0 & step > 0`, which is always
+    # False (`&` binds tighter than the comparisons), so opacity is never reset.
+    # With this flag, reset at every multiple of reset_every before refine_stop_iter,
+    # as original 3DGS and newer gsplat do. reset_opa clamps opacity to a ceiling, so
+    # running it twice (e.g. on a gsplat version without the bug) is harmless.
+    fix_opacity_reset: bool = False
 
     @classmethod
     def from_strategy(
@@ -451,6 +458,19 @@ class InstrumentedDefaultStrategy(DefaultStrategy):
     def step_post_backward(self, params, optimizers, state, step, info, packed=False):
         self._step = step
         super().step_post_backward(params, optimizers, state, step, info, packed=packed)
+        if (
+            self.fix_opacity_reset
+            and step > 0
+            and step % self.reset_every == 0
+            and step < self.refine_stop_iter
+        ):
+            reset_opa(
+                params=params,
+                optimizers=optimizers,
+                state=state,
+                value=self.prune_opa * 2.0,
+            )
+            self.recorder.add_event("densify/opacity_reset", 1)
 
     @torch.no_grad()
     def _grow_gs(self, params, optimizers, state, step) -> Tuple[int, int]:
