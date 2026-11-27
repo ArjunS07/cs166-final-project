@@ -455,9 +455,15 @@ class InstrumentedDefaultStrategy(DefaultStrategy):
         return {k: state[k].detach().cpu() for k in TRACK_KEYS if k in state}
 
     # --- overrides ---
-    def step_post_backward(self, params, optimizers, state, step, info, packed=False):
+    # Extra keyword arguments (e.g. `scene` in newer gsplat) are passed through, so
+    # these overrides work with both the gsplat 1.5.3 release and the pinned commit.
+    def step_post_backward(
+        self, params, optimizers, state, step, info, packed=False, **kwargs
+    ):
         self._step = step
-        super().step_post_backward(params, optimizers, state, step, info, packed=packed)
+        super().step_post_backward(
+            params, optimizers, state, step, info, packed=packed, **kwargs
+        )
         if (
             self.fix_opacity_reset
             and step > 0
@@ -473,7 +479,7 @@ class InstrumentedDefaultStrategy(DefaultStrategy):
             self.recorder.add_event("densify/opacity_reset", 1)
 
     @torch.no_grad()
-    def _grow_gs(self, params, optimizers, state, step) -> Tuple[int, int]:
+    def _grow_gs(self, params, optimizers, state, step, **kwargs) -> Tuple[int, int]:
         # Densification statistic vs. threshold, before growing.
         count = state["count"]
         seen = count > 0
@@ -509,7 +515,7 @@ class InstrumentedDefaultStrategy(DefaultStrategy):
             )
 
         n_before = len(params["means"])
-        n_dupli, n_split = super()._grow_gs(params, optimizers, state, step)
+        n_dupli, n_split = super()._grow_gs(params, optimizers, state, step, **kwargs)
         if self.track:
             assert n_split == int(will_split.sum().item()), "split mask mismatch"
         n_after = len(params["means"])
@@ -529,7 +535,7 @@ class InstrumentedDefaultStrategy(DefaultStrategy):
         return n_dupli, n_split
 
     @torch.no_grad()
-    def _prune_gs(self, params, optimizers, state, step) -> int:
+    def _prune_gs(self, params, optimizers, state, step, **kwargs) -> int:
         # Same masks as DefaultStrategy._prune_gs, split by reason.
         is_low_opa = torch.sigmoid(params["opacities"].flatten()) < self.prune_opa
         is_too_big = torch.zeros_like(is_low_opa)
@@ -548,7 +554,7 @@ class InstrumentedDefaultStrategy(DefaultStrategy):
             self.recorder.record_pruned(
                 state["birth_step"][big_only], state["birth_band"][big_only], True
             )
-        n_prune = super()._prune_gs(params, optimizers, state, step)
+        n_prune = super()._prune_gs(params, optimizers, state, step, **kwargs)
         expected = int((is_low_opa | is_too_big).sum().item())
         assert n_prune == expected, f"prune mask mismatch: {n_prune} vs {expected}"
         self.recorder.add_event("densify/n_prune_opacity", int(is_low_opa.sum().item()))
