@@ -916,70 +916,74 @@ class Runner:
         )
         trainloader_iter = iter(trainloader)
 
-        # Hierarchical loss: Calculate normalizer estimates upfront
-        NORMALIZER_VIEWCOUNT = len(trainloader)
-        temp_iter = iter(trainloader)  # preserves trainloader for training
-        all_mean_bands = []
-        all_mean_residuals = []
-        l_max = (
-            self.cfg.L
-            if self.cfg.L is not None
-            else calc_l_max(img=next(iter(trainloader))["image"])
-        )
-        print(f"{l_max=}, {NORMALIZER_VIEWCOUNT=}")
-        for i in range(NORMALIZER_VIEWCOUNT):
-            try:
-                batch = next(temp_iter)
-                img = batch["image"]  # N, H, W, C
-                img = img.permute(0, 3, 1, 2)  # N, C, H, W
-                # Subtract the per-channel mean: the loss is applied to the error
-                # image, whose residual has no DC offset. Without this, the residual
-                # normalizer is dominated by mean brightness and the coarsest band
-                # gets a ~17x too-small weight. Bands are unaffected (they have no DC).
-                img = img - img.mean(dim=(2, 3), keepdim=True)
-                img_bands, img_residual = build_pyramid_fullres(img, l_max=l_max)
-                mean_bands = img_bands.abs().mean(dim=[1, 2, 3, 4])
-                mean_power_residual = img_residual.abs().mean()  # scalar
-                all_mean_bands.append(mean_bands)
-                all_mean_residuals.append(mean_power_residual)
-            except StopIteration:
-                break
-        all_mean_bands = torch.stack(all_mean_bands)  # N, L
-        all_mean_residuals = torch.stack(all_mean_residuals)  # N
+        if cfg.use_hierarchical:
+            # Hierarchical loss: Calculate normalizer estimates upfront
+            NORMALIZER_VIEWCOUNT = len(trainloader)
+            temp_iter = iter(trainloader)  # preserves trainloader for training
+            all_mean_bands = []
+            all_mean_residuals = []
+            l_max = (
+                self.cfg.L
+                if self.cfg.L is not None
+                else calc_l_max(img=next(iter(trainloader))["image"])
+            )
+            print(f"{l_max=}, {NORMALIZER_VIEWCOUNT=}")
+            for i in range(NORMALIZER_VIEWCOUNT):
+                try:
+                    batch = next(temp_iter)
+                    img = batch["image"]  # N, H, W, C
+                    img = img.permute(0, 3, 1, 2)  # N, C, H, W
+                    # Subtract the per-channel mean: the loss is applied to the error
+                    # image, whose residual has no DC offset. Without this, the residual
+                    # normalizer is dominated by mean brightness and the coarsest band
+                    # gets a ~17x too-small weight. Bands are unaffected (they have no DC).
+                    img = img - img.mean(dim=(2, 3), keepdim=True)
+                    img_bands, img_residual = build_pyramid_fullres(img, l_max=l_max)
+                    mean_bands = img_bands.abs().mean(dim=[1, 2, 3, 4])
+                    mean_power_residual = img_residual.abs().mean()  # scalar
+                    all_mean_bands.append(mean_bands)
+                    all_mean_residuals.append(mean_power_residual)
+                except StopIteration:
+                    break
+            all_mean_bands = torch.stack(all_mean_bands)  # N, L
+            all_mean_residuals = torch.stack(all_mean_residuals)  # N
 
-        band_normalizers = 1.0 / (all_mean_bands.mean(dim=0) + 1e-6)  # L
-        residual_normalizer = 1.0 / (all_mean_residuals.mean(dim=0) + 1e-6)
-        # Normalize final weights to sum to L + 1
-        total = band_normalizers.sum() + residual_normalizer
-        DESIRED_TOTAL_WEIGHT = l_max + 1  # distribute evenly across bands + residual
-        band_normalizers = band_normalizers * (DESIRED_TOTAL_WEIGHT / total)
-        residual_normalizer = residual_normalizer * (DESIRED_TOTAL_WEIGHT / total)
+            band_normalizers = 1.0 / (all_mean_bands.mean(dim=0) + 1e-6)  # L
+            residual_normalizer = 1.0 / (all_mean_residuals.mean(dim=0) + 1e-6)
+            # Normalize final weights to sum to L + 1
+            total = band_normalizers.sum() + residual_normalizer
+            DESIRED_TOTAL_WEIGHT = (
+                l_max + 1
+            )  # distribute evenly across bands + residual
+            band_normalizers = band_normalizers * (DESIRED_TOTAL_WEIGHT / total)
+            residual_normalizer = residual_normalizer * (DESIRED_TOTAL_WEIGHT / total)
 
-        # Check
-        assert torch.isclose(
-            band_normalizers.sum() + residual_normalizer, torch.tensor(float(l_max + 1))
-        )
-        print(f"band_normalizers: {band_normalizers.tolist()}")
-        print(f"residual_normalizer: {residual_normalizer.item():.4f}")
+            # Check
+            assert torch.isclose(
+                band_normalizers.sum() + residual_normalizer,
+                torch.tensor(float(l_max + 1)),
+            )
+            print(f"band_normalizers: {band_normalizers.tolist()}")
+            print(f"residual_normalizer: {residual_normalizer.item():.4f}")
 
-        adaptive_scheduler = AdaptiveBandScheduler(
-            L=l_max + 1,
-            ema_halflife=cfg.adaptive_ema_halflife,
-            plateau_threshold=cfg.adaptive_plateau_threshold,
-            min_band_iters=cfg.adaptive_min_band_iters,
-            max_band_iters=cfg.adaptive_max_band_iters,
-            final_deadline=cfg.adaptive_final_band_deadline,
-        )
-        grad_scheduler = GradientBandScheduler(
-            L=l_max + 1,
-            ema_window=cfg.grad_ema_window,
-            plateau_threshold=cfg.grad_plateau_threshold,
-            min_band_iters=cfg.grad_min_band_iters,
-            max_band_iters=cfg.grad_max_band_iters,
-            final_deadline=cfg.grad_final_band_deadline,
-        )
-        all_bands_active_step: int | None = None
-        _prev_driving_coeffs = torch.zeros(l_max + 1)
+            adaptive_scheduler = AdaptiveBandScheduler(
+                L=l_max + 1,
+                ema_halflife=cfg.adaptive_ema_halflife,
+                plateau_threshold=cfg.adaptive_plateau_threshold,
+                min_band_iters=cfg.adaptive_min_band_iters,
+                max_band_iters=cfg.adaptive_max_band_iters,
+                final_deadline=cfg.adaptive_final_band_deadline,
+            )
+            grad_scheduler = GradientBandScheduler(
+                L=l_max + 1,
+                ema_window=cfg.grad_ema_window,
+                plateau_threshold=cfg.grad_plateau_threshold,
+                min_band_iters=cfg.grad_min_band_iters,
+                max_band_iters=cfg.grad_max_band_iters,
+                final_deadline=cfg.grad_final_band_deadline,
+            )
+            all_bands_active_step: int | None = None
+            _prev_driving_coeffs = torch.zeros(l_max + 1)
 
         # Training loop.
         global_tic = time.time()
@@ -1097,134 +1101,146 @@ class Runner:
             )
             base_loss = torch.lerp(l1loss, ssimloss, cfg.ssim_lambda)
 
-            # MARK: Frequency pyramid loss
+            if cfg.use_hierarchical:
+                # MARK: Frequency pyramid loss
 
-            # Dynamic blend: start ramping to base loss K steps after all bands become active.
-            # Uses _prev_driving_coeffs (from the end of the previous step) to avoid a
-            # circular dependency between alpha and the scheduler outputs.
-            if all_bands_active_step is None and _prev_driving_coeffs[0].item() >= 1.0:
-                all_bands_active_step = step
-                print(f"All bands active at step {step}")
-            if all_bands_active_step is not None:
-                _blend_start = all_bands_active_step + cfg.blend_delay_after_all_active
-                _blend_end = _blend_start + cfg.blend_duration
-                if step < _blend_start:
-                    alpha = 0.0
-                elif step >= _blend_end:
-                    alpha = 1.0
-                else:
-                    alpha = smoothstep((step - _blend_start) / cfg.blend_duration)
-            else:
-                alpha = 0.0
-
-            # Fixed geometric schedule (always computed for logging and fallback)
-            fixed_act_coeffs, fixed_residual_coeff = band_activity_coefficient(
-                t=step, L=l_max + 1
-            )
-
-            # Gradient sampling for gradient_plateau mode (before the pyramid block so we
-            # can use retain_graph=True against the already-computed colors tensor).
-            grad_sample_for_step: float | None = None
-            if (
-                cfg.band_schedule == "gradient_plateau"
-                and cfg.use_hierarchical
-                and alpha < 1.0
-                and step % cfg.grad_sample_interval == 0
-            ):
-                _frontier_l = grad_scheduler._frontier()
-                if _frontier_l is not None and not all(grad_scheduler.unlocked):
-                    if not cfg.grad_use_second_forward:
-                        # retain_graph path: reuse the already-computed colors tensor.
-                        # info["means2d"].retain_grad() was already called by step_pre_backward.
-                        _gt_s = pixels.permute(0, 3, 1, 2).contiguous().detach()
-                        _ren_s = colors.permute(0, 3, 1, 2).contiguous()
-                        _err_s, _ = build_pyramid_fullres(_gt_s - _ren_s, l_max)
-                        _band_loss_s = torch.abs(_err_s[_frontier_l]).mean()
-                        (_grad_m2d,) = torch.autograd.grad(
-                            _band_loss_s, info["means2d"], retain_graph=True
-                        )
-                        grad_sample_for_step = mean_visible_grad_norm(_grad_m2d, info)
+                # Dynamic blend: start ramping to base loss K steps after all bands become active.
+                # Uses _prev_driving_coeffs (from the end of the previous step) to avoid a
+                # circular dependency between alpha and the scheduler outputs.
+                if (
+                    all_bands_active_step is None
+                    and _prev_driving_coeffs[0].item() >= 1.0
+                ):
+                    all_bands_active_step = step
+                    print(f"All bands active at step {step}")
+                if all_bands_active_step is not None:
+                    _blend_start = (
+                        all_bands_active_step + cfg.blend_delay_after_all_active
+                    )
+                    _blend_end = _blend_start + cfg.blend_duration
+                    if step < _blend_start:
+                        alpha = 0.0
+                    elif step >= _blend_end:
+                        alpha = 1.0
                     else:
-                        # Second-forward path: fresh rasterization, no retained graph.
-                        _renders2, _, _info2 = self.rasterize_splats(
-                            camtoworlds=camtoworlds,
-                            Ks=Ks,
-                            width=width,
-                            height=height,
-                            sh_degree=sh_degree_to_use,
-                            near_plane=cfg.near_plane,
-                            far_plane=cfg.far_plane,
-                            image_ids=image_ids,
-                            render_mode="RGB",
-                            masks=masks,
-                            frame_idcs=image_ids,
-                            camera_idcs=data["camera_idx"].to(device),
-                            exposure=exposure,
-                        )
-                        _gt_s2 = pixels.permute(0, 3, 1, 2).contiguous().detach()
-                        _ren_s2 = _renders2[..., 0:3].permute(0, 3, 1, 2).contiguous()
-                        _err_s2, _ = build_pyramid_fullres(_gt_s2 - _ren_s2, l_max)
-                        _band_loss_s2 = torch.abs(_err_s2[_frontier_l]).mean()
-                        (_grad_m2d2,) = torch.autograd.grad(
-                            _band_loss_s2, _info2["means2d"]
-                        )
-                        grad_sample_for_step = mean_visible_grad_norm(
-                            _grad_m2d2, _info2
-                        )
+                        alpha = smoothstep((step - _blend_start) / cfg.blend_duration)
+                else:
+                    alpha = 0.0
 
-            # After blend_duration the pyramid doesn't affect the loss; run without grad.
-            _pyramid_no_grad = alpha >= 1.0
-            with torch.no_grad() if _pyramid_no_grad else contextlib.nullcontext():
-                # pixels, colors are (1, H, W, 3) -> (1, 3, H, W) for conv2d
-                gt: torch.Tensor = pixels.permute(0, 3, 1, 2).contiguous()
-                ren = colors.permute(0, 3, 1, 2).contiguous()
-                err_bands, err_residual = build_pyramid_fullres(gt - ren, l_max)
-
-                # Raw per-band errors for adaptive scheduler (.item() detaches from graph)
-                raw_band_errors = [
-                    torch.abs(err_bands[l]).mean().item() for l in range(l_max + 1)
-                ]
-                raw_residual_error = torch.abs(err_residual).mean().item()
-
-                # Update both schedulers every step (diagnostics always available)
-                adaptive_act_coeffs, _, adaptive_diag = adaptive_scheduler.step(
-                    step, raw_band_errors
-                )
-                grad_act_coeffs, _, grad_diag = grad_scheduler.step(
-                    step, grad_sample_for_step
+                # Fixed geometric schedule (always computed for logging and fallback)
+                fixed_act_coeffs, fixed_residual_coeff = band_activity_coefficient(
+                    t=step, L=l_max + 1
                 )
 
-                # Select which schedule drives the loss
-                if cfg.band_schedule == "gradient_plateau":
-                    band_activity_coeffs = grad_act_coeffs.to(err_bands)
-                    residual_activity_coeff = 1.0
-                elif cfg.band_schedule == "loss_plateau":
-                    band_activity_coeffs = adaptive_act_coeffs.to(err_bands)
-                    residual_activity_coeff = 1.0
-                else:  # "fixed"
-                    band_activity_coeffs = fixed_act_coeffs.to(err_bands)
-                    residual_activity_coeff = fixed_residual_coeff
+                # Gradient sampling for gradient_plateau mode (before the pyramid block so we
+                # can use retain_graph=True against the already-computed colors tensor).
+                grad_sample_for_step: float | None = None
+                if (
+                    cfg.band_schedule == "gradient_plateau"
+                    and cfg.use_hierarchical
+                    and alpha < 1.0
+                    and step % cfg.grad_sample_interval == 0
+                ):
+                    _frontier_l = grad_scheduler._frontier()
+                    if _frontier_l is not None and not all(grad_scheduler.unlocked):
+                        if not cfg.grad_use_second_forward:
+                            # retain_graph path: reuse the already-computed colors tensor.
+                            # info["means2d"].retain_grad() was already called by step_pre_backward.
+                            _gt_s = pixels.permute(0, 3, 1, 2).contiguous().detach()
+                            _ren_s = colors.permute(0, 3, 1, 2).contiguous()
+                            _err_s, _ = build_pyramid_fullres(_gt_s - _ren_s, l_max)
+                            _band_loss_s = torch.abs(_err_s[_frontier_l]).mean()
+                            (_grad_m2d,) = torch.autograd.grad(
+                                _band_loss_s, info["means2d"], retain_graph=True
+                            )
+                            grad_sample_for_step = mean_visible_grad_norm(
+                                _grad_m2d, info
+                            )
+                        else:
+                            # Second-forward path: fresh rasterization, no retained graph.
+                            _renders2, _, _info2 = self.rasterize_splats(
+                                camtoworlds=camtoworlds,
+                                Ks=Ks,
+                                width=width,
+                                height=height,
+                                sh_degree=sh_degree_to_use,
+                                near_plane=cfg.near_plane,
+                                far_plane=cfg.far_plane,
+                                image_ids=image_ids,
+                                render_mode="RGB",
+                                masks=masks,
+                                frame_idcs=image_ids,
+                                camera_idcs=data["camera_idx"].to(device),
+                                exposure=exposure,
+                            )
+                            _gt_s2 = pixels.permute(0, 3, 1, 2).contiguous().detach()
+                            _ren_s2 = (
+                                _renders2[..., 0:3].permute(0, 3, 1, 2).contiguous()
+                            )
+                            _err_s2, _ = build_pyramid_fullres(_gt_s2 - _ren_s2, l_max)
+                            _band_loss_s2 = torch.abs(_err_s2[_frontier_l]).mean()
+                            (_grad_m2d2,) = torch.autograd.grad(
+                                _band_loss_s2, _info2["means2d"]
+                            )
+                            grad_sample_for_step = mean_visible_grad_norm(
+                                _grad_m2d2, _info2
+                            )
 
-                band_normalizers_d = band_normalizers.to(err_bands)
-                residual_normalizer_d = residual_normalizer.to(err_bands)
-                beta_bands = band_normalizers_d * band_activity_coeffs
-                beta_residual = residual_normalizer_d * residual_activity_coeff
+                # After blend_duration the pyramid doesn't affect the loss; run without grad.
+                _pyramid_no_grad = alpha >= 1.0
+                with torch.no_grad() if _pyramid_no_grad else contextlib.nullcontext():
+                    # pixels, colors are (1, H, W, 3) -> (1, 3, H, W) for conv2d
+                    gt: torch.Tensor = pixels.permute(0, 3, 1, 2).contiguous()
+                    ren = colors.permute(0, 3, 1, 2).contiguous()
+                    err_bands, err_residual = build_pyramid_fullres(gt - ren, l_max)
 
-                # First normalize, then weight by beta
-                loss_bands = (
-                    torch.abs(err_bands)  # (L, N, C, H, W)
-                ).mean(dim=(-3, -2, -1))  # (L, N): mean over C,H,W
-                loss_bands = beta_bands[:, None] * loss_bands
+                    # Raw per-band errors for adaptive scheduler (.item() detaches from graph)
+                    raw_band_errors = [
+                        torch.abs(err_bands[l]).mean().item() for l in range(l_max + 1)
+                    ]
+                    raw_residual_error = torch.abs(err_residual).mean().item()
 
-                loss_bands_total = loss_bands.sum(dim=0)  # (N,)
+                    # Update both schedulers every step (diagnostics always available)
+                    adaptive_act_coeffs, _, adaptive_diag = adaptive_scheduler.step(
+                        step, raw_band_errors
+                    )
+                    grad_act_coeffs, _, grad_diag = grad_scheduler.step(
+                        step, grad_sample_for_step
+                    )
 
-                loss_residual = beta_residual * (
-                    torch.abs(err_residual)  # (N, C, H, W)
-                ).mean(dim=(-3, -2, -1))  # (N,)
-                loss_freq = (loss_bands_total + loss_residual).mean()
+                    # Select which schedule drives the loss
+                    if cfg.band_schedule == "gradient_plateau":
+                        band_activity_coeffs = grad_act_coeffs.to(err_bands)
+                        residual_activity_coeff = 1.0
+                    elif cfg.band_schedule == "loss_plateau":
+                        band_activity_coeffs = adaptive_act_coeffs.to(err_bands)
+                        residual_activity_coeff = 1.0
+                    else:  # "fixed"
+                        band_activity_coeffs = fixed_act_coeffs.to(err_bands)
+                        residual_activity_coeff = fixed_residual_coeff
 
-            # Update for next step's alpha computation (1-step lag is fine given EMA inertia)
-            _prev_driving_coeffs = band_activity_coeffs.detach().cpu()
+                    band_normalizers_d = band_normalizers.to(err_bands)
+                    residual_normalizer_d = residual_normalizer.to(err_bands)
+                    beta_bands = band_normalizers_d * band_activity_coeffs
+                    beta_residual = residual_normalizer_d * residual_activity_coeff
+
+                    # First normalize, then weight by beta
+                    loss_bands = (
+                        torch.abs(err_bands)  # (L, N, C, H, W)
+                    ).mean(dim=(-3, -2, -1))  # (L, N): mean over C,H,W
+                    loss_bands = beta_bands[:, None] * loss_bands
+
+                    loss_bands_total = loss_bands.sum(dim=0)  # (N,)
+
+                    loss_residual = beta_residual * (
+                        torch.abs(err_residual)  # (N, C, H, W)
+                    ).mean(dim=(-3, -2, -1))  # (N,)
+                    loss_freq = (loss_bands_total + loss_residual).mean()
+
+                # Update for next step's alpha computation (1-step lag is fine given EMA inertia)
+                _prev_driving_coeffs = band_activity_coeffs.detach().cpu()
+            else:
+                alpha = 1.0  # baseline: base loss only, skip all band work
 
             if self.cfg.use_hierarchical and alpha < 1.0:
                 loss = (1 - alpha) * loss_freq + alpha * base_loss
@@ -1309,107 +1325,114 @@ class Runner:
                         "train/psnr_gap", train_psnr - last_val_psnr, step
                     )
 
-                # Frequency-loss-specific diagnostics
-                with torch.no_grad():
-                    for l_idx in range(l_max + 1):
+                if cfg.use_hierarchical:
+                    # Frequency-loss-specific diagnostics
+                    with torch.no_grad():
+                        for l_idx in range(l_max + 1):
+                            self.writer.add_scalar(
+                                f"freq/beta_band_{l_idx}",
+                                beta_bands[l_idx].item(),
+                                step,
+                            )
+                            # Reuse already-computed raw errors (no recompute needed)
+                            self.writer.add_scalar(
+                                f"freq/raw_err_{l_idx}", raw_band_errors[l_idx], step
+                            )
+                            scaled_err = torch.abs(loss_bands[l_idx]).mean().item()
+                            self.writer.add_scalar(
+                                f"freq/scaled_err_{l_idx}", scaled_err, step
+                            )
+
                         self.writer.add_scalar(
-                            f"freq/beta_band_{l_idx}", beta_bands[l_idx].item(), step
+                            "freq/beta_residual", float(beta_residual), step
                         )
-                        # Reuse already-computed raw errors (no recompute needed)
                         self.writer.add_scalar(
-                            f"freq/raw_err_{l_idx}", raw_band_errors[l_idx], step
+                            "freq/raw_err_residual", raw_residual_error, step
                         )
-                        scaled_err = torch.abs(loss_bands[l_idx]).mean().item()
+                        scaled_err_residual = torch.abs(loss_residual).mean().item()
                         self.writer.add_scalar(
-                            f"freq/scaled_err_{l_idx}", scaled_err, step
+                            "freq/scaled_err_residual", scaled_err_residual, step
                         )
 
-                    self.writer.add_scalar(
-                        "freq/beta_residual", float(beta_residual), step
-                    )
-                    self.writer.add_scalar(
-                        "freq/raw_err_residual", raw_residual_error, step
-                    )
-                    scaled_err_residual = torch.abs(loss_residual).mean().item()
-                    self.writer.add_scalar(
-                        "freq/scaled_err_residual", scaled_err_residual, step
-                    )
+                        # Fixed schedule activity coefficients
+                        for l_idx in range(l_max + 1):
+                            self.writer.add_scalar(
+                                f"freq/fixed_activity_{l_idx}",
+                                fixed_act_coeffs[l_idx].item(),
+                                step,
+                            )
 
-                    # Fixed schedule activity coefficients
-                    for l_idx in range(l_max + 1):
+                        # Strategy 2 — loss-plateau band scheduler
+                        for l_idx in range(l_max + 1):
+                            self.writer.add_scalar(
+                                f"loss_sched/unlocked_{l_idx}",
+                                adaptive_diag[f"unlocked_{l_idx}"],
+                                step,
+                            )
+                            self.writer.add_scalar(
+                                f"loss_sched/ema_{l_idx}",
+                                adaptive_diag[f"ema_{l_idx}"],
+                                step,
+                            )
+                            self.writer.add_scalar(
+                                f"loss_sched/rho_{l_idx}",
+                                adaptive_diag[f"rho_{l_idx}"],
+                                step,
+                            )
+                            self.writer.add_scalar(
+                                f"loss_sched/steps_active_{l_idx}",
+                                adaptive_diag[f"steps_active_{l_idx}"],
+                                step,
+                            )
                         self.writer.add_scalar(
-                            f"freq/fixed_activity_{l_idx}",
-                            fixed_act_coeffs[l_idx].item(),
+                            "loss_sched/frontier", adaptive_diag["frontier"], step
+                        )
+                        self.writer.add_scalar(
+                            "loss_sched/num_unlocked",
+                            adaptive_diag["num_unlocked"],
                             step,
                         )
 
-                    # Strategy 2 — loss-plateau band scheduler
-                    for l_idx in range(l_max + 1):
+                        # Strategy 3 — gradient-plateau band scheduler
+                        for l_idx in range(l_max + 1):
+                            self.writer.add_scalar(
+                                f"grad_sched/unlocked_{l_idx}",
+                                grad_diag[f"unlocked_{l_idx}"],
+                                step,
+                            )
+                            self.writer.add_scalar(
+                                f"grad_sched/ema_{l_idx}",
+                                grad_diag[f"grad_ema_{l_idx}"],
+                                step,
+                            )
+                            self.writer.add_scalar(
+                                f"grad_sched/rho_{l_idx}",
+                                grad_diag[f"grad_rho_{l_idx}"],
+                                step,
+                            )
+                            self.writer.add_scalar(
+                                f"grad_sched/steps_active_{l_idx}",
+                                grad_diag[f"steps_active_{l_idx}"],
+                                step,
+                            )
                         self.writer.add_scalar(
-                            f"loss_sched/unlocked_{l_idx}",
-                            adaptive_diag[f"unlocked_{l_idx}"],
+                            "grad_sched/frontier", grad_diag["frontier"], step
+                        )
+                        self.writer.add_scalar(
+                            "grad_sched/num_unlocked", grad_diag["num_unlocked"], step
+                        )
+                        self.writer.add_scalar(
+                            "grad_sched/last_sample",
+                            grad_diag["last_grad_sample"],
                             step,
                         )
                         self.writer.add_scalar(
-                            f"loss_sched/ema_{l_idx}",
-                            adaptive_diag[f"ema_{l_idx}"],
+                            "train/all_bands_active_step",
+                            float(all_bands_active_step)
+                            if all_bands_active_step is not None
+                            else float("nan"),
                             step,
                         )
-                        self.writer.add_scalar(
-                            f"loss_sched/rho_{l_idx}",
-                            adaptive_diag[f"rho_{l_idx}"],
-                            step,
-                        )
-                        self.writer.add_scalar(
-                            f"loss_sched/steps_active_{l_idx}",
-                            adaptive_diag[f"steps_active_{l_idx}"],
-                            step,
-                        )
-                    self.writer.add_scalar(
-                        "loss_sched/frontier", adaptive_diag["frontier"], step
-                    )
-                    self.writer.add_scalar(
-                        "loss_sched/num_unlocked", adaptive_diag["num_unlocked"], step
-                    )
-
-                    # Strategy 3 — gradient-plateau band scheduler
-                    for l_idx in range(l_max + 1):
-                        self.writer.add_scalar(
-                            f"grad_sched/unlocked_{l_idx}",
-                            grad_diag[f"unlocked_{l_idx}"],
-                            step,
-                        )
-                        self.writer.add_scalar(
-                            f"grad_sched/ema_{l_idx}",
-                            grad_diag[f"grad_ema_{l_idx}"],
-                            step,
-                        )
-                        self.writer.add_scalar(
-                            f"grad_sched/rho_{l_idx}",
-                            grad_diag[f"grad_rho_{l_idx}"],
-                            step,
-                        )
-                        self.writer.add_scalar(
-                            f"grad_sched/steps_active_{l_idx}",
-                            grad_diag[f"steps_active_{l_idx}"],
-                            step,
-                        )
-                    self.writer.add_scalar(
-                        "grad_sched/frontier", grad_diag["frontier"], step
-                    )
-                    self.writer.add_scalar(
-                        "grad_sched/num_unlocked", grad_diag["num_unlocked"], step
-                    )
-                    self.writer.add_scalar(
-                        "grad_sched/last_sample", grad_diag["last_grad_sample"], step
-                    )
-                    self.writer.add_scalar(
-                        "train/all_bands_active_step",
-                        float(all_bands_active_step)
-                        if all_bands_active_step is not None
-                        else float("nan"),
-                        step,
-                    )
 
                 # if cfg.depth_loss:
                 # self.writer.add_scalar("train/depthloss", depthloss.item(), step)
@@ -1444,7 +1467,9 @@ class Runner:
                         masks=_vd["mask"].to(device) if "mask" in _vd else None,
                         frame_idcs=None,
                         camera_idcs=_vd["camera_idx"].to(device),
-                        exposure=_vd["exposure"].to(device) if "exposure" in _vd else None,
+                        exposure=_vd["exposure"].to(device)
+                        if "exposure" in _vd
+                        else None,
                     )
                     _vp = _vd["image"].to(device) / 255.0
                     _vc = torch.clamp(_vc, 0.0, 1.0)
