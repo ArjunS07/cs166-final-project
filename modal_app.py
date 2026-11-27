@@ -116,7 +116,6 @@ light_image = (
     image=light_image,
     volumes={"/data": data_vol},
     timeout=3 * 3600,
-    ephemeral_disk=100 * 1024,
     cpu=4,
 )
 def prepare_data():
@@ -138,7 +137,9 @@ def prepare_data():
         print("All scenes present:", scenes)
         return
     print("Missing:", missing)
-    tmp = pathlib.Path("/tmp/dl")
+    # Download and unzip on the volume itself (no large local disk needed); the
+    # scratch folder is removed at the end.
+    tmp = pathlib.Path("/data/_download")
     tmp.mkdir(exist_ok=True)
     for url in DATA_URLS:
         zip_path = tmp / url.rsplit("/", 1)[1]
@@ -148,7 +149,7 @@ def prepare_data():
         subprocess.run(["unzip", "-q", "-o", str(zip_path), "-d", str(out)], check=True)
         zip_path.unlink()
         # Scenes may sit at the top level or one directory down
-        for sparse in out.rglob("sparse"):
+        for sparse in list(out.rglob("sparse")):  # list first: we move dirs
             scene_dir = sparse.parent
             name = scene_dir.name
             if name in scenes and not ok(name):
@@ -156,8 +157,9 @@ def prepare_data():
                 if dest.exists():
                     shutil.rmtree(dest)
                 print(f"  {name} -> {dest}")
-                shutil.copytree(scene_dir, dest)
+                shutil.move(str(scene_dir), str(dest))  # same volume: a cheap rename
         shutil.rmtree(out)
+    shutil.rmtree(tmp, ignore_errors=True)
     data_vol.commit()
     still = [s for s in scenes if not ok(s)]
     if still:
