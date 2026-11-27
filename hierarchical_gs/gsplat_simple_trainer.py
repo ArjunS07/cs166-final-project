@@ -330,6 +330,7 @@ class Config:
     flicker_frames_per_segment: int = 30  # final flicker metric: frames per segment
     flicker_num_keyframes: int = 4  # final flicker metric: consecutive train cameras
     git_commit: Optional[str] = None  # filled in at train start
+    seed: int = 42  # random seed (offset by local rank)
 
     # Blend back to the base loss once every band is active
     blend_delay_after_all_active: int = (
@@ -461,7 +462,7 @@ class Runner:
     def __init__(
         self, local_rank: int, world_rank, world_size: int, cfg: Config
     ) -> None:
-        set_random_seed(42 + local_rank)
+        set_random_seed(cfg.seed + local_rank)
 
         self.cfg = cfg
         self.world_rank = world_rank
