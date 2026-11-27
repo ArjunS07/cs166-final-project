@@ -918,6 +918,11 @@ class Runner:
                 batch = next(temp_iter)
                 img = batch["image"]  # N, H, W, C
                 img = img.permute(0, 3, 1, 2)  # N, C, H, W
+                # Subtract the per-channel mean: the loss is applied to the error
+                # image, whose residual has no DC offset. Without this, the residual
+                # normalizer is dominated by mean brightness and the coarsest band
+                # gets a ~17x too-small weight. Bands are unaffected (they have no DC).
+                img = img - img.mean(dim=(2, 3), keepdim=True)
                 img_bands, img_residual = build_pyramid_fullres(img, l_max=l_max)
                 mean_bands = img_bands.abs().mean(dim=[1, 2, 3, 4])
                 mean_power_residual = img_residual.abs().mean()  # scalar
