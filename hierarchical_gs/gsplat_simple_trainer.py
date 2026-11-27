@@ -67,6 +67,16 @@ from utils import AppearanceOptModule, CameraOptModule, knn, rgb_to_sh, set_rand
 
 from hierarchical_gs.color_correct import color_correct_affine, color_correct_quadratic
 from hierarchical_gs.datasets.colmap import Dataset, Parser
+from hierarchical_gs.diagnostics import (
+    EMA,
+    FlickerMeter,
+    InstrumentedDefaultStrategy,
+    band_errors,
+    compute_natural_energy,
+    disparity_range,
+    git_commit,
+    save_snapshot,
+)
 from hierarchical_gs.datasets.traj import (
     generate_ellipse_path_z,
     generate_interpolated_path,
@@ -311,6 +321,18 @@ class Config:
     calibrate_densification: bool = True
     calib_interval: int = 50  # steps between gradient-scale measurements
     calib_ema_halflife: int = 100  # half-life of the scale EMA (steps)
+
+    # Diagnostics (see docs/diagnostics_spec.md)
+    diag_every: int = 500  # steps between held-out diagnostics on fixed views
+    diag_num_views: int = 4  # fixed held-out views, evenly spaced through the test set
+    snapshot_every: int = 1000  # snapshot images + histograms while densification runs
+    snapshot_late_steps: List[int] = field(default_factory=lambda: [20_000, 25_000])
+    snapshot_downscale: int = 2  # snapshot images saved at 1/this resolution
+    track_gaussians: bool = True  # per-Gaussian birth step / band / kind / position
+    cohort_size: int = 1000  # width of a birth cohort, in steps
+    flicker_frames_per_segment: int = 30  # final flicker metric: frames per segment
+    flicker_num_keyframes: int = 4  # final flicker metric: consecutive train cameras
+    git_commit: Optional[str] = None  # filled in at train start
 
     # Loss-plateau scheduler parameters (used when band_schedule="loss_plateau")
     adaptive_ema_halflife: int = 200  # EMA half-life window W (steps)
@@ -601,6 +623,18 @@ class Runner:
         else:
             assert_never(self.cfg.strategy)
 
+        # Instrumented copy of the strategy (same settings) for densification stats and
+        # per-Gaussian tracking. cfg.strategy itself is left untouched.
+        if isinstance(self.cfg.strategy, DefaultStrategy):
+            self.strategy = InstrumentedDefaultStrategy.from_strategy(
+                self.cfg.strategy,
+                cohort_size=cfg.cohort_size,
+                track=cfg.track_gaussians,
+            )
+            self.strategy.initialize_tracking(self.strategy_state, self.splats)
+        else:
+            self.strategy = self.cfg.strategy
+
         # Compression Strategy
         self.compression_method = None
         if cfg.compression is not None:
@@ -883,6 +917,7 @@ class Runner:
 
         # Dump cfg.
         if world_rank == 0:
+            cfg.git_commit = git_commit()
             with open(f"{cfg.result_dir}/cfg.yml", "w") as f:
                 yaml.dump(vars(cfg), f)
 
@@ -937,58 +972,19 @@ class Runner:
         )
         trainloader_iter = iter(trainloader)
 
+        # Pyramid depth and natural band energy are computed for every run, so per-band
+        # errors are comparable between vanilla and band-loss runs.
+        l_max = self._get_l_max()
+        natural_band_energy, natural_residual_energy = self._natural_energy()
+        L_bands = l_max + 1
+
         if cfg.use_hierarchical:
-            # Hierarchical loss: Calculate normalizer estimates upfront
-            NORMALIZER_VIEWCOUNT = len(trainloader)
-            temp_iter = iter(trainloader)  # preserves trainloader for training
-            all_mean_bands = []
-            all_mean_residuals = []
-            l_max = (
-                self.cfg.L
-                if self.cfg.L is not None
-                else calc_l_max(img=next(iter(trainloader))["image"])
-            )
-            print(f"{l_max=}, {NORMALIZER_VIEWCOUNT=}")
-            for i in range(NORMALIZER_VIEWCOUNT):
-                try:
-                    batch = next(temp_iter)
-                    img = batch["image"]  # N, H, W, C
-                    img = img.permute(0, 3, 1, 2)  # N, C, H, W
-                    # Subtract the per-channel mean: the loss is applied to the error
-                    # image, whose residual has no DC offset. Without this, the residual
-                    # normalizer is dominated by mean brightness and the coarsest band
-                    # gets a ~17x too-small weight. Bands are unaffected (they have no DC).
-                    img = img - img.mean(dim=(2, 3), keepdim=True)
-                    img_bands, img_residual = build_pyramid_fullres(img, l_max=l_max)
-                    mean_bands = img_bands.abs().mean(dim=[1, 2, 3, 4])
-                    mean_power_residual = img_residual.abs().mean()  # scalar
-                    all_mean_bands.append(mean_bands)
-                    all_mean_residuals.append(mean_power_residual)
-                except StopIteration:
-                    break
-            all_mean_bands = torch.stack(all_mean_bands)  # N, L
-            all_mean_residuals = torch.stack(all_mean_residuals)  # N
-
-            # Natural energy (mean |band|) of the training images, in [0, 1] pixel
-            # units to match the error image (dataset images are 0-255).
-            natural_band_energy = all_mean_bands.mean(dim=0) / 255.0  # L
-            print(f"natural_band_energy: {natural_band_energy.tolist()}")
-
-            band_normalizers = 1.0 / (all_mean_bands.mean(dim=0) + 1e-6)  # L
-            residual_normalizer = 1.0 / (all_mean_residuals.mean(dim=0) + 1e-6)
-            # Normalize final weights to sum to L + 1
+            # Band-loss weights: inverse natural energy, normalized to sum to L + 1
+            band_normalizers = 1.0 / (natural_band_energy + 1e-8)  # L
+            residual_normalizer = torch.tensor(1.0 / (natural_residual_energy + 1e-8))
             total = band_normalizers.sum() + residual_normalizer
-            DESIRED_TOTAL_WEIGHT = (
-                l_max + 1
-            )  # distribute evenly across bands + residual
-            band_normalizers = band_normalizers * (DESIRED_TOTAL_WEIGHT / total)
-            residual_normalizer = residual_normalizer * (DESIRED_TOTAL_WEIGHT / total)
-
-            # Check
-            assert torch.isclose(
-                band_normalizers.sum() + residual_normalizer,
-                torch.tensor(float(l_max + 1)),
-            )
+            band_normalizers = band_normalizers * (L_bands / total)
+            residual_normalizer = residual_normalizer * (L_bands / total)
             print(f"band_normalizers: {band_normalizers.tolist()}")
             print(f"residual_normalizer: {residual_normalizer.item():.4f}")
 
@@ -1024,11 +1020,20 @@ class Runner:
         global_tic = time.time()
         last_val_psnr: Optional[float] = None  # for train-test PSNR gap
 
-        # Lightweight val eval: one image per tick, cycles through the valset
-        _quick_val_loader = torch.utils.data.DataLoader(
-            self.valset, batch_size=1, shuffle=False, num_workers=1
+        # Diagnostics setup (docs/diagnostics_spec.md)
+        train_band_ema = EMA(halflife=100)  # per-band training error (+ residual)
+        band_open_step: List[Optional[int]] = [None] * L_bands
+        current_band = -1  # finest open band (-1: no band loss; L_bands: residual only)
+        if isinstance(cfg.strategy, DefaultStrategy):
+            refine_stop = cfg.strategy.refine_stop_iter
+        else:
+            refine_stop = max_steps
+        snapshot_steps = (
+            set(range(0, min(refine_stop, max_steps) + 1, cfg.snapshot_every))
+            | set(cfg.snapshot_late_steps)
+            | {max_steps - 1}
         )
-        _quick_val_iter = iter(_quick_val_loader)
+        snapshot_steps = {t for t in snapshot_steps if init_step <= t < max_steps}
 
         pbar = tqdm.tqdm(range(init_step, max_steps))
         for step in pbar:
@@ -1105,7 +1110,7 @@ class Runner:
                 bkgd = torch.rand(1, 3, device=device)
                 colors = colors + bkgd * (1.0 - alphas)
 
-            self.cfg.strategy.step_pre_backward(
+            self.strategy.step_pre_backward(
                 params=self.splats,
                 optimizers=self.optimizers,
                 state=self.strategy_state,
@@ -1230,10 +1235,9 @@ class Runner:
                     err_bands, err_residual = build_pyramid_fullres(gt - ren, l_max)
 
                     # Raw per-band errors for the schedulers (one GPU sync, detached)
-                    raw_band_errors = (
-                        err_bands.detach().abs().mean(dim=(1, 2, 3, 4)).tolist()
+                    raw_band_errors, raw_residual_error = band_errors(
+                        err_bands, err_residual
                     )
-                    raw_residual_error = torch.abs(err_residual).mean().item()
 
                     # Update both schedulers every step (diagnostics always available)
                     adaptive_act_coeffs, _, adaptive_diag = adaptive_scheduler.step(
@@ -1298,8 +1302,23 @@ class Runner:
 
                 # Update for next step's alpha computation (1-step lag is fine given EMA inertia)
                 _prev_driving_coeffs = band_activity_coeffs.detach().cpu()
+
+                # Finest open band (for birth tracking) and when each band opened
+                _open = torch.nonzero(_prev_driving_coeffs > 0).flatten().tolist()
+                current_band = min(_open) if _open else L_bands
+                for _l in _open:
+                    if band_open_step[_l] is None:
+                        band_open_step[_l] = step
             else:
                 alpha = 1.0  # baseline: base loss only, skip all band work
+                # Per-band training error is still measured (no gradients) so vanilla
+                # runs log the same band diagnostics as band-loss runs.
+                with torch.no_grad():
+                    _gt = pixels.permute(0, 3, 1, 2)
+                    _ren = colors.detach().permute(0, 3, 1, 2)
+                    _eb, _er = build_pyramid_fullres(_gt - _ren, l_max)
+                    raw_band_errors, raw_residual_error = band_errors(_eb, _er)
+            train_band_ema.update(raw_band_errors + [raw_residual_error])
 
             if self.cfg.use_hierarchical and alpha < 1.0:
                 loss = (1 - alpha) * loss_freq + alpha * base_loss
@@ -1383,6 +1402,28 @@ class Runner:
                     self.writer.add_scalar(
                         "train/psnr_gap", train_psnr - last_val_psnr, step
                     )
+
+                # Per-band training error, raw and as a fraction of natural energy
+                _ema = train_band_ema.value
+                for _l in range(L_bands):
+                    _e = float(natural_band_energy[_l])
+                    self.writer.add_scalar(
+                        f"bands_train/err_{_l}", raw_band_errors[_l], step
+                    )
+                    self.writer.add_scalar(
+                        f"bands_train/ratio_{_l}", raw_band_errors[_l] / _e, step
+                    )
+                    self.writer.add_scalar(
+                        f"bands_train/ratio_ema_{_l}", _ema[_l] / _e, step
+                    )
+                self.writer.add_scalar(
+                    "bands_train/err_residual", raw_residual_error, step
+                )
+                self.writer.add_scalar(
+                    "bands_train/ratio_ema_residual",
+                    _ema[L_bands] / natural_residual_energy,
+                    step,
+                )
 
                 if cfg.use_hierarchical:
                     # Frequency-loss-specific diagnostics
@@ -1518,39 +1559,6 @@ class Runner:
                     self.writer.add_image("train/render", canvas, step)
                 self.writer.flush()
 
-            # Lightweight val PSNR/SSIM — one image per tick, no disk writes
-            if world_rank == 0 and step % 50 == 0:
-                try:
-                    _vd = next(_quick_val_iter)
-                except StopIteration:
-                    _quick_val_iter = iter(_quick_val_loader)
-                    _vd = next(_quick_val_iter)
-                with torch.no_grad():
-                    _vc, _, _ = self.rasterize_splats(
-                        camtoworlds=_vd["camtoworld"].to(device),
-                        Ks=_vd["K"].to(device),
-                        width=_vd["image"].shape[2],
-                        height=_vd["image"].shape[1],
-                        sh_degree=cfg.sh_degree,
-                        near_plane=cfg.near_plane,
-                        far_plane=cfg.far_plane,
-                        masks=_vd["mask"].to(device) if "mask" in _vd else None,
-                        frame_idcs=None,
-                        camera_idcs=_vd["camera_idx"].to(device),
-                        exposure=_vd["exposure"].to(device)
-                        if "exposure" in _vd
-                        else None,
-                    )
-                    _vp = _vd["image"].to(device) / 255.0
-                    _vc = torch.clamp(_vc, 0.0, 1.0)
-                    _vp_t = _vp.permute(0, 3, 1, 2)
-                    _vc_t = _vc.permute(0, 3, 1, 2)
-                    _quick_psnr = self.psnr(_vc_t, _vp_t).item()
-                    _quick_ssim = self.ssim(_vc_t, _vp_t).item()
-                self.writer.add_scalar("val/psnr", _quick_psnr, step)
-                self.writer.add_scalar("val/ssim", _quick_ssim, step)
-                last_val_psnr = _quick_psnr
-
             # save checkpoint before updating the model
             if step in [i - 1 for i in cfg.save_steps] or step == max_steps - 1:
                 mem = torch.cuda.max_memory_allocated() / 1024**3
@@ -1566,6 +1574,8 @@ class Runner:
                 ) as f:
                     json.dump(stats, f)
                 data = {"step": step, "splats": self.splats.state_dict()}
+                if isinstance(self.strategy, InstrumentedDefaultStrategy):
+                    data["tracking"] = self.strategy.tracking_state(self.strategy_state)
                 if cfg.pose_opt:
                     if world_size > 1:
                         data["pose_adjust"] = self.pose_adjust.module.state_dict()
@@ -1661,8 +1671,10 @@ class Runner:
 
             # Run post-backward steps after backward and optimizer
             n_gs_before_refine = len(self.splats["means"])
+            if isinstance(self.strategy, InstrumentedDefaultStrategy):
+                self.strategy.current_band = current_band
             if isinstance(self.cfg.strategy, DefaultStrategy):
-                self.cfg.strategy.step_post_backward(
+                self.strategy.step_post_backward(
                     params=self.splats,
                     optimizers=self.optimizers,
                     state=self.strategy_state,
@@ -1671,7 +1683,7 @@ class Runner:
                     packed=cfg.packed,
                 )
             elif isinstance(self.cfg.strategy, MCMCStrategy):
-                self.cfg.strategy.step_post_backward(
+                self.strategy.step_post_backward(
                     params=self.splats,
                     optimizers=self.optimizers,
                     state=self.strategy_state,
@@ -1708,6 +1720,24 @@ class Runner:
                             "densify/opacity_reset_intended", 1, step
                         )
 
+            # Densification events from the instrumented strategy
+            if isinstance(self.strategy, InstrumentedDefaultStrategy):
+                _events = self.strategy.recorder.pop_events()
+                if world_rank == 0:
+                    for _k, _v in _events.items():
+                        self.writer.add_scalar(_k, _v, step)
+
+            # Held-out diagnostics on fixed views (+ snapshots, histograms, cohorts)
+            if world_rank == 0 and (
+                step % cfg.diag_every == 0 or step in snapshot_steps
+            ):
+                last_val_psnr = self._run_diagnostics(
+                    step,
+                    snapshot=step in snapshot_steps,
+                    train_errors=train_band_ema.value,
+                    info=info,
+                )
+
             # eval the full set
             if step in [i - 1 for i in cfg.eval_steps]:
                 val_stats = self.eval(step)
@@ -1731,6 +1761,239 @@ class Runner:
                 )
                 # Update the scene.
                 self.viewer.update(step, num_train_rays_per_step)
+
+        # End of training: band schedule and cohort tables
+        if world_rank == 0:
+            schedule = {
+                "use_hierarchical": cfg.use_hierarchical,
+                "band_schedule": cfg.band_schedule if cfg.use_hierarchical else None,
+                "open_step": band_open_step,
+                "open_reason": (
+                    resolved_scheduler.open_reason
+                    if cfg.use_hierarchical and cfg.band_schedule == "resolved"
+                    else None
+                ),
+                "all_bands_active_step": (
+                    all_bands_active_step if cfg.use_hierarchical else None
+                ),
+            }
+            with open(f"{self.stats_dir}/band_schedule.json", "w") as f:
+                json.dump(schedule, f, indent=2)
+            if (
+                isinstance(self.strategy, InstrumentedDefaultStrategy)
+                and self.strategy.track
+            ):
+                table = self.strategy.recorder.alive_table(
+                    self.strategy_state, self.splats["means"], self.scene_scale
+                )
+                self.strategy.recorder.to_json(table, f"{self.stats_dir}/cohorts.json")
+
+    def _get_l_max(self) -> int:
+        """Number of pyramid levels minus one (cfg.L, or from the image size)."""
+        if getattr(self, "_l_max", None) is None:
+            if self.cfg.L is not None:
+                self._l_max = self.cfg.L
+            else:
+                width, height = list(self.parser.imsize_dict.values())[0]
+                self._l_max = calc_l_max(H=height, W=width)
+        return self._l_max
+
+    def _natural_energy(self) -> Tuple[Tensor, float]:
+        """Mean |band| of the zero-mean training images ([0, 1] units), cached."""
+        if getattr(self, "_energy", None) is None:
+            loader = torch.utils.data.DataLoader(
+                self.trainset, batch_size=1, shuffle=False, num_workers=4
+            )
+            band, residual = compute_natural_energy(
+                loader, self._get_l_max(), self.device
+            )
+            self._energy = (band, residual)
+            print(f"natural_band_energy: {band.tolist()}, residual: {residual:.5f}")
+            if self.world_rank == 0:
+                with open(f"{self.stats_dir}/natural_band_energy.json", "w") as f:
+                    json.dump(
+                        {
+                            "l_max": self._get_l_max(),
+                            "band": band.tolist(),
+                            "residual": residual,
+                        },
+                        f,
+                        indent=2,
+                    )
+        return self._energy
+
+    def _render_view(self, data: Dict, render_mode: str = "RGB") -> Tensor:
+        """Render a (collated, batch size 1) dataset item for evaluation."""
+        cfg = self.cfg
+        device = self.device
+        renders, _, _ = self.rasterize_splats(
+            camtoworlds=data["camtoworld"].to(device),
+            Ks=data["K"].to(device),
+            width=data["image"].shape[2],
+            height=data["image"].shape[1],
+            sh_degree=cfg.sh_degree,
+            near_plane=cfg.near_plane,
+            far_plane=cfg.far_plane,
+            masks=data["mask"].to(device) if "mask" in data else None,
+            frame_idcs=None,
+            camera_idcs=data["camera_idx"].to(device),
+            exposure=data["exposure"].to(device) if "exposure" in data else None,
+            render_mode=render_mode,
+        )
+        return renders
+
+    @torch.no_grad()
+    def _run_diagnostics(
+        self, step: int, snapshot: bool, train_errors, info: Dict
+    ) -> float:
+        """Held-out diagnostics on fixed views; snapshots, histograms and cohorts.
+
+        Returns the mean PSNR over the fixed views.
+        """
+        cfg = self.cfg
+        device = self.device
+        l_max = self._get_l_max()
+        L = l_max + 1
+        band_energy, residual_energy = self._natural_energy()
+        band_energy_d = band_energy.to(device)
+
+        if getattr(self, "_diag_data", None) is None:
+            n = min(cfg.diag_num_views, len(self.valset))
+            ids = np.unique(np.linspace(0, len(self.valset) - 1, n).round().astype(int))
+            self._diag_ids = ids.tolist()
+            self._diag_data = [
+                torch.utils.data.default_collate([self.valset[i]]) for i in ids
+            ]
+            self._disp_range = {}
+
+        errs = np.zeros(L + 1)
+        psnrs, ssims = [], []
+        for vid, data in zip(self._diag_ids, self._diag_data):
+            renders = self._render_view(data, render_mode="RGB+ED")
+            colors = renders[..., 0:3].clamp(0.0, 1.0)  # [1, H, W, 3]
+            depth = renders[0, ..., 3]  # [H, W]
+            pixels = data["image"].to(device) / 255.0
+            c_p, p_p = colors.permute(0, 3, 1, 2), pixels.permute(0, 3, 1, 2)
+            psnrs.append(self.psnr(c_p, p_p).item())
+            ssims.append(self.ssim(c_p, p_p).item())
+            eb, er = build_pyramid_fullres(p_p - c_p, l_max)
+            be, re = band_errors(eb, er)
+            errs += np.array(be + [re])
+            if snapshot:
+                if vid not in self._disp_range:
+                    self._disp_range[vid] = disparity_range(depth)
+                save_snapshot(
+                    f"{cfg.result_dir}/snapshots/view{vid:03d}",
+                    step,
+                    pixels[0],
+                    colors[0],
+                    depth,
+                    data["K"][0].to(device),
+                    eb,
+                    er,
+                    band_energy_d,
+                    residual_energy,
+                    self._disp_range[vid],
+                    downscale=cfg.snapshot_downscale,
+                )
+        errs /= len(self._diag_data)
+
+        w = self.writer
+        psnr = float(np.mean(psnrs))
+        w.add_scalar("val/psnr", psnr, step)
+        w.add_scalar("val/ssim", float(np.mean(ssims)), step)
+        for l in range(L):
+            e = float(band_energy[l])
+            w.add_scalar(f"bands_val/err_{l}", errs[l], step)
+            w.add_scalar(f"bands_val/ratio_{l}", errs[l] / e, step)
+            if train_errors is not None:
+                w.add_scalar(
+                    f"bands_gap/ratio_{l}", (errs[l] - train_errors[l]) / e, step
+                )
+        w.add_scalar("bands_val/err_residual", errs[L], step)
+        w.add_scalar("bands_val/ratio_residual", errs[L] / residual_energy, step)
+
+        if snapshot:
+            # Gaussian distributions
+            scales = torch.exp(self.splats["scales"]).max(dim=-1).values
+            opac = torch.sigmoid(self.splats["opacities"].flatten())
+            rel_scale = scales / self.scene_scale
+
+            def _sub(x: Tensor) -> np.ndarray:
+                if x.numel() > 1_000_000:
+                    x = x[torch.randperm(x.numel(), device=x.device)[:1_000_000]]
+                return x.float().cpu().numpy()
+
+            w.add_histogram(
+                "gauss/log10_scale_max", _sub(torch.log10(rel_scale + 1e-12)), step
+            )
+            w.add_histogram("gauss/opacity", _sub(opac), step)
+            if "radii" in info:
+                radii = info["radii"]
+                vis = (radii > 0).all(dim=-1)
+                if vis.any():
+                    w.add_histogram(
+                        "gauss/radius_px", _sub(radii[vis].max(dim=-1).values), step
+                    )
+            if isinstance(self.cfg.strategy, DefaultStrategy):
+                st = self.cfg.strategy
+                w.add_scalar(
+                    "gauss/frac_large",
+                    (rel_scale > st.grow_scale3d).float().mean().item(),
+                    step,
+                )
+                w.add_scalar(
+                    "gauss/frac_low_opacity",
+                    (opac < 2 * st.prune_opa).float().mean().item(),
+                    step,
+                )
+            # Cohorts
+            if (
+                isinstance(self.strategy, InstrumentedDefaultStrategy)
+                and self.strategy.track
+            ):
+                table = self.strategy.recorder.alive_table(
+                    self.strategy_state, self.splats["means"], self.scene_scale
+                )
+                for k, v in self.strategy.recorder.scalars(table).items():
+                    w.add_scalar(k, v, step)
+        w.flush()
+        return psnr
+
+    @torch.no_grad()
+    def _flicker(self) -> Dict[str, float]:
+        """Second-temporal-difference flicker along a short smooth camera path."""
+        cfg = self.cfg
+        device = self.device
+        k = cfg.flicker_num_keyframes
+        poses = self.parser.camtoworlds
+        if len(poses) < k or k < 2:
+            return {}
+        mid = max(0, len(poses) // 2 - k // 2)
+        key = poses[mid : mid + k][:, :3, :]
+        path = generate_interpolated_path(
+            key, cfg.flicker_frames_per_segment, spline_degree=min(3, k - 1)
+        )  # [N, 3, 4]
+        path = np.concatenate(
+            [path, np.repeat(np.array([[[0.0, 0.0, 0.0, 1.0]]]), len(path), axis=0)],
+            axis=1,
+        )
+        c2ws = torch.from_numpy(path).float().to(device)
+        K = torch.from_numpy(list(self.parser.Ks_dict.values())[0]).float().to(device)
+        width, height = list(self.parser.imsize_dict.values())[0]
+        meter = FlickerMeter(self._get_l_max())
+        for i in range(len(c2ws)):
+            renders, _, _ = self.rasterize_splats(
+                camtoworlds=c2ws[i : i + 1],
+                Ks=K[None],
+                width=width,
+                height=height,
+                sh_degree=cfg.sh_degree,
+                near_plane=cfg.near_plane,
+                far_plane=cfg.far_plane,
+            )
+            meter.add(renders[0, ..., 0:3].clamp(0.0, 1.0))
+        return meter.result()
 
     @torch.no_grad()
     def eval(self, step: int, stage: str = "val"):
@@ -1791,6 +2054,12 @@ class Runner:
                 metrics["psnr"].append(self.psnr(colors_p, pixels_p))
                 metrics["ssim"].append(self.ssim(colors_p, pixels_p))
                 metrics["lpips"].append(self.lpips(colors_p, pixels_p))
+                # Per-band error over all test views
+                _eb, _er = build_pyramid_fullres(pixels_p - colors_p, self._get_l_max())
+                _be, _re = band_errors(_eb, _er)
+                for _l, _v in enumerate(_be):
+                    metrics[f"band_err_{_l}"].append(torch.tensor(_v))
+                metrics["band_err_residual"].append(torch.tensor(_re))
                 # Compute color-corrected metrics for fair comparison across methods
                 if cfg.use_color_correction_metric:
                     if cfg.color_correct_method == "affine":
@@ -1806,6 +2075,14 @@ class Runner:
             ellipse_time /= len(valloader)
 
             stats = {k: torch.stack(v).mean().item() for k, v in metrics.items()}
+            band_energy, residual_energy = self._natural_energy()
+            for _l in range(len(band_energy)):
+                stats[f"band_ratio_{_l}"] = stats[f"band_err_{_l}"] / float(
+                    band_energy[_l]
+                )
+            stats["band_ratio_residual"] = stats["band_err_residual"] / residual_energy
+            if stage == "val":
+                stats.update(self._flicker())
             stats.update(
                 {
                     "ellipse_time": ellipse_time,
