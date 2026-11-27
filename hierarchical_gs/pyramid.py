@@ -1,3 +1,4 @@
+import math
 from collections import deque
 
 import numpy as np
@@ -474,3 +475,57 @@ class ResolvedBandScheduler:
             diag[f"open_{l}"] = float(self.open_step[l] is not None)
             diag[f"opened_by_ceiling_{l}"] = float(self.open_reason[l] == "ceiling")
         return activity, diag
+
+
+class DensificationCalibrator:
+    """Keeps the band loss's densification gradients at the base loss's scale.
+
+    Densification fires when a Gaussian's accumulated screen-space gradient exceeds
+    a fixed threshold tau. That threshold was tuned for the base (L1 + SSIM) loss.
+    While only some bands are active, the band loss produces gradients of a
+    different size, so tau would silently mean something else. Every few steps the
+    trainer measures the mean visible-Gaussian gradient norm under both losses on
+    the same render; this class tracks their ratio with an EMA in log space and
+    returns the factor to multiply the band loss by.
+
+    Scaling the loss (rather than tau) is fine here: Adam's updates are nearly
+    invariant to the loss scale, so the factor mostly affects densification, which
+    is the point. It also keeps the band and base losses comparable during the blend.
+    """
+
+    def __init__(
+        self,
+        ema_halflife: int = 100,
+        min_scale: float = 1e-2,
+        max_scale: float = 1e2,
+    ):
+        # ema_halflife is in training steps; it is converted per update using the
+        # number of steps since the previous measurement.
+        self.ema_halflife = ema_halflife
+        self.min_scale = min_scale
+        self.max_scale = max_scale
+        self.log_scale: float | None = None
+        self.last_step: int | None = None
+        self.last_ratio = float("nan")
+
+    @property
+    def scale(self) -> float:
+        if self.log_scale is None:
+            return 1.0
+        return math.exp(self.log_scale)
+
+    def update(self, t: int, grad_base: float, grad_band: float) -> float:
+        """Record one measurement (mean visible gradient norms); return the new scale."""
+        if not (grad_base > 0 and grad_band > 0):
+            return self.scale  # nothing visible / degenerate: keep the previous scale
+        ratio = grad_base / grad_band
+        self.last_ratio = ratio
+        log_target = math.log(min(max(ratio, self.min_scale), self.max_scale))
+        if self.log_scale is None:
+            self.log_scale = log_target
+        else:
+            dt = max(t - self.last_step, 1)
+            alpha = 1.0 - 0.5 ** (dt / self.ema_halflife)
+            self.log_scale += alpha * (log_target - self.log_scale)
+        self.last_step = t
+        return self.scale

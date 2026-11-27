@@ -74,6 +74,7 @@ from hierarchical_gs.datasets.traj import (
 )
 from hierarchical_gs.pyramid import (
     AdaptiveBandScheduler,
+    DensificationCalibrator,
     ResolvedBandScheduler,
     GradientBandScheduler,
     band_activity_coefficient,
@@ -304,6 +305,12 @@ class Config:
     )
     resolved_max_band_iters: int = 2000  # ceiling: open the next band regardless
     resolved_ema_halflife: int = 100  # true half-life of the per-band error EMA (steps)
+
+    # Densification calibration: scale the band loss so its screen-space gradients
+    # (which drive densification against a fixed threshold) match the base loss's.
+    calibrate_densification: bool = True
+    calib_interval: int = 50  # steps between gradient-scale measurements
+    calib_ema_halflife: int = 100  # half-life of the scale EMA (steps)
 
     # Loss-plateau scheduler parameters (used when band_schedule="loss_plateau")
     adaptive_ema_halflife: int = 200  # EMA half-life window W (steps)
@@ -1008,6 +1015,8 @@ class Runner:
                 max_band_iters=cfg.resolved_max_band_iters,
                 ema_halflife=cfg.resolved_ema_halflife,
             )
+            calibrator = DensificationCalibrator(ema_halflife=cfg.calib_ema_halflife)
+            calib_grad_base = calib_grad_band = float("nan")  # last raw measurement
             all_bands_active_step: int | None = None
             _prev_driving_coeffs = torch.zeros(l_max + 1)
 
@@ -1269,6 +1278,24 @@ class Runner:
                     ).mean(dim=(-3, -2, -1))  # (N,)
                     loss_freq = (loss_bands_total + loss_residual).mean()
 
+                    # Densification calibration: measure the mean visible-Gaussian
+                    # screen-space gradient under the band loss and the base loss on
+                    # this render, and scale the band loss so the two match. The
+                    # densification threshold then means the same thing throughout.
+                    # (Measures plain gradients; strategy.absgrad=True is not matched.)
+                    if cfg.calibrate_densification:
+                        if not _pyramid_no_grad and step % cfg.calib_interval == 0:
+                            (_g_band,) = torch.autograd.grad(
+                                loss_freq, info["means2d"], retain_graph=True
+                            )
+                            (_g_base,) = torch.autograd.grad(
+                                base_loss, info["means2d"], retain_graph=True
+                            )
+                            calib_grad_band = mean_visible_grad_norm(_g_band, info)
+                            calib_grad_base = mean_visible_grad_norm(_g_base, info)
+                            calibrator.update(step, calib_grad_base, calib_grad_band)
+                        loss_freq = loss_freq * calibrator.scale
+
                 # Update for next step's alpha computation (1-step lag is fine given EMA inertia)
                 _prev_driving_coeffs = band_activity_coeffs.detach().cpu()
             else:
@@ -1458,6 +1485,14 @@ class Runner:
                             grad_diag["last_grad_sample"],
                             step,
                         )
+                        # Densification calibration
+                        self.writer.add_scalar("calib/scale", calibrator.scale, step)
+                        self.writer.add_scalar(
+                            "calib/measured_ratio", calibrator.last_ratio, step
+                        )
+                        self.writer.add_scalar("calib/grad_base", calib_grad_base, step)
+                        self.writer.add_scalar("calib/grad_band", calib_grad_band, step)
+
                         # Strategy 4 — resolved band scheduler
                         for key, val in resolved_diag.items():
                             self.writer.add_scalar(f"resolved_sched/{key}", val, step)
