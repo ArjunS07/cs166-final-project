@@ -1,0 +1,13 @@
+# E2b: vanilla with a raised densification threshold (default 0.0002 -> 6.0M
+# Gaussians), to compare quality at equal Gaussian count with the E2 variants
+# (4.8-5.4M). Same settings as E0 otherwise.
+name = "e2b"
+gpu = "L4"
+expected_hours_per_run = 0.9
+scenes = ["bicycle"]
+seeds = [0]
+args = ["--no-use-hierarchical", "--save-steps", "7000", "15000", "30000"]
+
+[variants]
+vanilla_tau25 = ["--strategy.grow-grad2d", "0.00025"]
+vanilla_tau30 = ["--strategy.grow-grad2d", "0.0003"]
