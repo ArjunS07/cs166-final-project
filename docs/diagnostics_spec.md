@@ -37,7 +37,7 @@ Each item exists to answer one of the paper's questions. If an item doesn't serv
 | `flicker_num_keyframes` | 4 | Final flicker metric: number of consecutive training cameras to interpolate |
 | `fix_opacity_reset` | `True` | Work around the gsplat 1.5.3 bug where opacity resets never fire (see "Behaviour change") |
 
-The old one-image-every-50-steps quick validation is replaced by the fixed-view diagnostics (`val/psnr` and `val/ssim` keep their names, now averaged over the fixed views every `diag_every` steps; this is less noisy and cheaper).
+The old one-image-every-50-steps quick validation is replaced by the fixed-view diagnostics, logged as `val_fixed/psnr` and `val_fixed/ssim` (averaged over the fixed views every `diag_every` steps; less noisy and cheaper). `val/*` is reserved for the full evaluation over all test views.
 
 ## Tier 1
 
@@ -53,7 +53,7 @@ The old one-image-every-50-steps quick validation is replaced by the fixed-view 
 
 ### 1c. Per-band error on held-out views (every `diag_every` steps)
 - Render the fixed views (`RGB+ED`), compute per-band mean |error| and ratio, averaged over the views.
-- TensorBoard: `bands_val/err_{l}`, `bands_val/ratio_{l}`, `bands_val/err_residual`, plus `val/psnr`, `val/ssim`.
+- TensorBoard: `bands_val/err_{l}`, `bands_val/ratio_{l}`, `bands_val/err_residual`, plus `val_fixed/psnr`, `val_fixed/ssim` (named apart from the full evaluation's `val/psnr`, `val/ssim`, which cover every test view).
 - The gap between held-out and (smoothed) training ratios is the per-band generalisation gap, logged as `bands_gap/ratio_{l}`.
 
 ### 1d. Densification events (every refine step)

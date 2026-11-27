@@ -1728,8 +1728,8 @@ class Runner:
 
         w = self.writer
         psnr = float(np.mean(psnrs))
-        w.add_scalar("val/psnr", psnr, step)
-        w.add_scalar("val/ssim", float(np.mean(ssims)), step)
+        w.add_scalar("val_fixed/psnr", psnr, step)
+        w.add_scalar("val_fixed/ssim", float(np.mean(ssims)), step)
         for l in range(L):
             e = float(band_energy[l])
             w.add_scalar(f"bands_val/err_{l}", errs[l], step)
