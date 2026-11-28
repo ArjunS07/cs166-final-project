@@ -461,6 +461,45 @@ def pull(path: str = "", dest: str = "results", include_ckpts: bool = False):
 
 
 # --------------------------------------------------------------------------------------
+# Analysis on saved checkpoints
+# --------------------------------------------------------------------------------------
+
+
+@app.function(
+    image=train_image,
+    gpu="L4",
+    timeout=2 * 3600,
+    volumes={"/data": data_vol, "/results": results_vol},
+)
+def analyze(run: str, script: str = "lod_test", args: str = "") -> None:
+    """Run an analysis script (hierarchical_gs/<script>.py) on a finished run's checkpoints.
+
+    modal run modal_app.py::analyze --run baseline/bicycle/vanilla_s0 --script lod_test
+    modal run modal_app.py::analyze --run baseline/bicycle/vanilla_s0 --script birth_timing
+    Output goes under <run>/ on the results volume; fetch with `pull --path <run>`.
+    """
+    dest = pathlib.Path("/results") / run
+    meta = json.loads((dest / "modal_run.json").read_text())
+    scene = meta["scene"]
+    cmd = [
+        sys.executable,
+        f"hierarchical_gs/{script}.py",
+        "--run-dir",
+        str(dest),
+        "--data-dir",
+        f"/data/360_v2/{scene}",
+        "--factor",
+        str(meta.get("factor", FACTOR.get(scene, 4))),
+        *shlex.split(args),
+    ]
+    print("Running:", shlex.join(cmd))
+    proc = subprocess.run(cmd, cwd=PROJECT)
+    results_vol.commit()
+    if proc.returncode != 0:
+        raise RuntimeError(f"{script} failed ({proc.returncode})")
+
+
+# --------------------------------------------------------------------------------------
 # TensorBoard (modal serve modal_app.py)
 # --------------------------------------------------------------------------------------
 
