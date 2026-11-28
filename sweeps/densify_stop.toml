@@ -1,0 +1,13 @@
+# Densification stop at the band-1 fit step (train band-1 EMA ratio < 0.5 in E0):
+# room 7.4k, bicycle 13.3k, vs the fixed 15k. Stopping both scenes at 7.4k tests
+# whether the stop point is scene-dependent as predicted: room should match E0,
+# bicycle should lose quality. Opacity resets also end at the stop step.
+name = "densify_stop"
+gpu = "L4"
+expected_hours_per_run = 0.8
+scenes = ["bicycle", "room"]
+seeds = [0]
+args = ["--no-use-hierarchical", "--save-steps", "7000", "15000", "30000"]
+
+[variants]
+stop7400 = ["--strategy.refine-stop-iter", "7400"]
